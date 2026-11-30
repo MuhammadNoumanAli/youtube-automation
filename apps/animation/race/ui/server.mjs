@@ -171,8 +171,17 @@ async function startJob({ raceId, simulate, render, concurrency }) {
     if (render && job.status === 'running') {
       const a = [path.join(moduleRoot, 'scripts', 'render-race.mjs'), '--race-dir', dir, '--out', path.join(racesDir, `${raceId}.mp4`), '--cache', cacheDir, '--concurrency', String(concurrency)];
       if (browser) a.push('--browser', browser);
-      const code = await runStep(a);
-      if (code !== 0 && job.status === 'running') throw new Error(`render failed (exit ${code})`);
+      // if the browser still crashes, resume automatically (finished parts are kept), up to 3 times
+      for (let run = 1; ; run++) {
+        const from = job.log.length;
+        const code = await runStep(a);
+        if (code === 0 || job.status !== 'running') break;
+        const crashed = /Target closed|Session closed|browser crashed|Page crashed|Protocol error|ECONNRESET|socket hang up/i.test(job.log.slice(from).join('\n'));
+        if (!crashed || run >= 3) throw new Error(`render failed (exit ${code})`);
+        log(`Browser crashed. Resuming automatically in 10 s (finished parts are kept), attempt ${run + 1} of 3...`);
+        await new Promise((r) => setTimeout(r, 10_000));
+        if (job.status !== 'running') break;
+      }
     }
     if (job.status === 'running') job.status = 'done';
   } catch (e) {

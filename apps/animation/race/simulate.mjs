@@ -18,9 +18,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { makeRng } from './rng.mjs';
-import { World, spinnerAngle, gateClosed, pendulumAngle, sliderOffset, beltDirection } from './physics.mjs';
+import { World, spinnerAngle, gateClosed, pendulumAngle, sliderOffset, beltDirection, spinpolyAngle } from './physics.mjs';
 import { buildStage, defaultBallRadius, DEFAULT_TWISTS, LAYOUT, TEMPLATES, TEMPLATE_BANDS } from './stages.mjs';
-import { setBandBounds } from './bands.mjs';
+import { setBandBounds, BANDS } from './bands.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const moduleRoot = path.resolve(here, '..');
@@ -147,6 +147,7 @@ export function simulateStage({
   takenNames = [],
   courseWidth = 1,
   tight = false,
+  uniqueBands = false,
 }) {
   if (eliminate < 1 || eliminate >= alive.length) throw new Error(`stage ${index}: cannot eliminate ${eliminate} of ${alive.length}`);
   const rng = makeRng(`${seed}:stage:${index}`);
@@ -157,7 +158,7 @@ export function simulateStage({
     LAYOUT.x0 = course.x0;
     LAYOUT.x1 = course.x1;
     setBandBounds(course.x0, course.x1);
-    stage = buildStage({ template, rng, ballR, count: alive.length, twists, avoidBands, takenNames, tight });
+    stage = buildStage({ template, rng, ballR, count: alive.length, twists, avoidBands, takenNames, tight, uniqueBands });
   } finally {
     LAYOUT.x0 = FULL.x0;
     LAYOUT.x1 = FULL.x1;
@@ -184,11 +185,12 @@ export function simulateStage({
   const maxFrames = Math.round(maxSeconds * fps);
   const holdFrames = Math.round(holdSeconds * fps);
   const tracks = balls.map(() => []);
-  const MOVING = new Set(['spinner', 'gate', 'rotor', 'pendulum', 'slider', 'belt']);
+  const MOVING = new Set(['spinner', 'gate', 'rotor', 'pendulum', 'slider', 'belt', 'spinpoly']);
   const kinIdx = stage.elements.map((el, i) => (MOVING.has(el.type) ? i : -1)).filter((i) => i >= 0);
   const kin = Object.fromEntries(kinIdx.map((i) => [i, []]));
   const events = [{ frame: gateFrame, type: 'gate' }];
   const finishOrder = [];
+  const finishedBodies = [];
   let decisionFrame = -1;
   let endFrame = -1;
   let timedOut = false;
@@ -196,10 +198,23 @@ export function simulateStage({
   let ranking = null;
   let boosts = 0;
   const lastBoost = new Map();
+  // boulders (rockfall): heavy grey balls released by the stage's spawners; own RNG so they don't shift the course
+  const spawners = stage.spawners ?? [];
+  const rockRng = makeRng(`${seed}:rocks:${index}`);
+  const boulders = []; // { body, start, r, t: [x2, y2, ...] }
+  const liveRocks = new Set();
 
   for (let f = 0; ; f++) {
     const t = f / fps;
     balls.forEach((b, i) => tracks[i].push(q2(b.x), q2(b.y), Math.round(((b.angle * 180) / Math.PI) % 360)));
+    for (const rk of liveRocks) {
+      if (rk.body.y > rk.killY || rk.body.x < course.x0 || rk.body.x > course.x1) {
+        world.removeBall(rk.body);
+        liveRocks.delete(rk);
+        continue;
+      }
+      rk.t.push(q2(rk.body.x), q2(rk.body.y), Math.round(((rk.body.angle * 180) / Math.PI) % 360));
+    }
     for (const i of kinIdx) {
       const el = stage.elements[i];
       // angles in tenths of a degree, slider offset in half pixels, gate 1 = closed, belt 1 / -1 = direction
@@ -207,6 +222,8 @@ export function simulateStage({
       kin[i].push(
         el.type === 'spinner'
           ? deg10(spinnerAngle(el, t))
+          : el.type === 'spinpoly'
+            ? deg10(spinpolyAngle(el, t))
           : el.type === 'rotor'
             ? deg10(world.rotorAngle(i))
             : el.type === 'pendulum'
@@ -223,11 +240,18 @@ export function simulateStage({
 
     for (const b of balls) {
       // after the cut-off nobody else qualifies: late arrivals are not recorded as finishers
-      if (decisionFrame < 0 && b.finished < 0 && b.y > stage.finishY && b.x > course.x0 && b.x < course.x1) {
+      // finished = across the line, or landed on the pile of finished balls (a big field in a narrow course can
+      // pile up above the line in the tray, and the balls on top would otherwise never "cross" it)
+      const crossed =
+        b.y > stage.finishY ||
+        (b.y > stage.finishY - 5 * ballR &&
+          finishedBodies.some((o) => Math.abs(o.x - b.x) < 2 * ballR + 2 && Math.hypot(o.x - b.x, o.y - b.y) < 2 * ballR + 2));
+      if (decisionFrame < 0 && b.finished < 0 && crossed && b.x > course.x0 && b.x < course.x1) {
         // a ball crossing on the same frame as the last qualifying place keeps its distance in `rest`,
         // but is not billed as a finisher (and cannot make the finish list one longer than the cut)
         if (finishOrder.length >= qualifyCount) continue;
         b.finished = f;
+        finishedBodies.push(b);
         finishOrder.push(b.id);
         events.push({ frame: f, type: 'finish', id: b.id, place: finishOrder.length });
       }
@@ -247,8 +271,26 @@ export function simulateStage({
     }
     if (f === endFrame) break;
 
+    // release boulders on each spawner's clock, only where nothing is in the way
+    if (f >= gateFrame && decisionFrame < 0) {
+      for (const sp of spawners) {
+        const every = Math.round(sp.every * fps);
+        if ((f - gateFrame - Math.round(sp.offset * fps)) % every !== 0 || f - gateFrame < Math.round(sp.offset * fps)) continue;
+        const x = rockRng.range(sp.x0, sp.x1);
+        const clear = world.balls.every((o) => Math.hypot(o.x - x, o.y - sp.y) > o.r + sp.r + 4);
+        if (!clear) continue;
+        const body = world.addBall(x, sp.y, sp.r);
+        body.m = sp.mass;
+        body.vx = rockRng.range(-40, 40);
+        const rk = { body, start: f + 1, r: sp.r, killY: sp.killY, t: [] };
+        boulders.push(rk);
+        liveRocks.add(rk);
+      }
+    }
+
     // pad / bumper hits during the previous frame (one event per ball per ~1/3 s, for the effects and sound)
     for (const h of world.takeHits()) {
+      if (!h.ball.id) continue; // a boulder
       boosts++;
       if (f - (lastBoost.get(h.ball.id) ?? -99) < 10) continue;
       lastBoost.set(h.ball.id, f);
@@ -263,10 +305,22 @@ export function simulateStage({
         b.check.slow = moved < Math.max(4, ballR * 0.25) ? b.check.slow + 1 : 0;
         b.check.x = b.x;
         b.check.y = b.y;
-        if (b.check.slow >= 4) {
-          b.vx += rng.range(-140, 140);
+        // also a ball that keeps moving but gets no further down the course for 12 s (riding a sliding panel back
+        // and forth): progress = the lowest point it has reached. Long enough for conveyors and crowds to clear.
+        if (b.check.bestY === undefined || b.y > b.check.bestY + ballR * 0.5) {
+          b.check.bestY = b.y;
+          b.check.stall = 0;
+        } else b.check.stall = (b.check.stall ?? 0) + 1;
+        // a ball packed into a crowd is queueing, not stuck: give it more time before a nudge
+        const crowd = world.balls.filter((o) => o !== b && Math.abs(o.x - b.x) < 2 * ballR + 3 && Math.hypot(o.x - b.x, o.y - b.y) < 2 * ballR + 3).length >= 3;
+        const slowLimit = crowd ? 8 : 4;
+        const stallLimit = crowd ? 20 : 12;
+        if (b.check.slow >= slowLimit || b.check.stall >= stallLimit) {
+          const sideways = b.check.stall >= stallLimit;
+          b.vx += sideways ? (rng() < 0.5 ? -1 : 1) * rng.range(160, 260) : rng.range(-140, 140);
           b.vy -= rng.range(140, 240);
           b.check.slow = 0;
+          b.check.stall = 0;
           nudges++;
           if (process.env.RACE_DEBUG) console.log(`    nudge ${b.id} f${f} at ${b.x.toFixed(0)},${b.y.toFixed(0)}`);
         }
@@ -297,6 +351,8 @@ export function simulateStage({
       balls: order,
       tracks,
       kin,
+      // frames recorded from `start`: [x2, y2, deg, ...]
+      boulders: boulders.filter((b) => b.t.length).map((b) => ({ start: b.start, r: b.r, t: b.t })),
       events,
       ranking,
       qualified,
@@ -350,6 +406,27 @@ export function loadRace(raceFile, overrides = {}) {
   // "single" squeezes every vertical passage to one ball: slower, more traffic-jam drama on small fields
   const flow = race.flow ?? 'wide';
   if (!['wide', 'single'].includes(flow)) throw new Error('race.flow must be "wide" (default) or "single" (one-ball passages)');
+  // uniqueBands: no hurdle type may appear twice in the whole race, so every stage is a fresh two-band mix and the
+  // final has to stay a mix too (a classic final would bring back its own hurdle type).
+  const twists = { ...DEFAULT_TWISTS, ...(race.twists ?? {}) };
+  const uniqueBands = !!race.uniqueBands;
+  let finalTemplate = race.finalTemplate;
+  if (uniqueBands) {
+    if (finalTemplate !== undefined && finalTemplate !== 'mix')
+      throw new Error('uniqueBands needs finalTemplate "mix" (a classic final would reuse its hurdle type)');
+    finalTemplate = 'mix';
+    if (!Array.isArray(race.templates) || race.templates.length !== 1 || race.templates[0] !== 'mix')
+      throw new Error('uniqueBands needs templates: ["mix"], the hurdle library, so every stage is a new course');
+    const allowed = BANDS.filter(
+      (b) =>
+        (b !== 'bumpers' || twists.bumpers) &&
+        (b !== 'trapdoors' || twists.shortcuts) &&
+        (b !== 'bounce' || twists.pads) &&
+        (b !== 'rockfall' || flow !== 'single'),
+    ).length;
+    if (stages * 2 > allowed)
+      throw new Error(`uniqueBands needs two new hurdles per stage: ${stages} stages need ${stages * 2}, only ${allowed} are available`);
+  }
   return {
     id: race.id,
     title: race.title ?? `${countries.length} Countries Marble Race`,
@@ -359,8 +436,9 @@ export function loadRace(raceFile, overrides = {}) {
     stages,
     eliminate,
     templates: race.templates,
-    finalTemplate: race.finalTemplate,
-    twists: { ...DEFAULT_TWISTS, ...(race.twists ?? {}) },
+    finalTemplate,
+    uniqueBands,
+    twists,
     startOrder: race.startOrder ?? 'comeback',
     ballRadius: race.ballRadius ?? defaultBallRadius(countries.length),
     maxStageSeconds: race.maxStageSeconds ?? 90,
@@ -381,6 +459,7 @@ export function simulateRace(race, onStage = () => {}) {
   const summaries = [];
   const out = []; // elimination order, last stage first when reversed
   let lastBands = [];
+  const usedBands = []; // uniqueBands races: every hurdle already seen in an earlier stage
   const usedNames = [];
   for (let i = 0; i < race.stages; i++) {
     const { data, summary } = simulateStage({
@@ -395,16 +474,18 @@ export function simulateRace(race, onStage = () => {}) {
       twists: race.twists,
       startOrder: race.startOrder,
       prevRanking,
-      avoidBands: lastBands,
+      avoidBands: race.uniqueBands ? usedBands : lastBands,
       takenNames: usedNames,
       courseWidth: race.courseWidth,
       tight: race.flow === 'single',
+      uniqueBands: race.uniqueBands,
     });
     onStage(data, summary);
     summaries.push(summary);
     out.push(summary.eliminated);
     usedNames.push(summary.name);
     lastBands = summary.bands ?? TEMPLATE_BANDS[templates[i]] ?? [];
+    for (const b of lastBands) if (!usedBands.includes(b)) usedBands.push(b);
     alive = summary.qualified;
     prevRanking = summary.ranking;
   }

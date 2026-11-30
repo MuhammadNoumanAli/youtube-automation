@@ -1,0 +1,14 @@
+{
+  "id": "race-11-unique",
+  "title": "11 Countries Marble Race: No Hurdle Twice",
+  "countries": ["canada", "mexico", "argentina", "south_korea", "australia", "egypt", "south_africa", "turkey", "sweden", "portugal", "poland"],
+  "eliminate": [1, 1, 1, 1, 1, 1, 1, 1, 1, 1],
+  "templates": ["mix"],
+  "finalTemplate": "mix",
+  "uniqueBands": true,
+  "seed": 196,
+  "fps": 30,
+  "flow": "single",
+  "ballRadius": 22,
+  "maxStageSeconds": 60
+}

@@ -13,6 +13,9 @@
  * skipped, so a crashed or stopped run continues where it left off. When all segments exist they are joined with
  * FFmpeg's concat demuxer (stream copy: no re-encode, takes seconds).
  *
+ * Each segment renders in its own child process with a heartbeat: if the browser crashes or hangs (no progress for
+ * 3 minutes, RACE_WATCHDOG_S to change), that part is killed and retried up to 3 more times with half the workers.
+ *
  * --only N renders just segment N (0 = intro, 1..S = stages, S+1 = podium) as a quick preview, without joining.
  *
  * Writes only into <race-dir>\segments, --out's folder and --cache. Segment files in <race-dir>\segments are this
@@ -24,7 +27,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { bundle } from '@remotion/bundler';
 import { ensureBrowser, renderMedia, selectComposition } from '@remotion/renderer';
@@ -55,6 +58,7 @@ const concurrency = Math.max(1, parseInt(args.concurrency ?? '2', 10) || 2);
 const browserExecutable = args.browser ? path.resolve(args.browser) : null;
 const only = args.only !== undefined ? parseInt(args.only, 10) : null;
 if (only !== null && !(only >= 0 && only < meta.segments.length)) fail(`--only must be 0..${meta.segments.length - 1}`);
+const watchdogMs = Math.max(30, parseInt(process.env.RACE_WATCHDOG_S ?? '180', 10) || 180) * 1000;
 const segDir = path.join(raceDir, 'segments');
 fs.mkdirSync(segDir, { recursive: true });
 fs.mkdirSync(cacheDir, { recursive: true });
@@ -134,10 +138,124 @@ const todo = meta.segments
   });
 const totalFrames = todo.reduce((a, s) => a + s.seg.frames, 0);
 const pendingFrames = todo.filter((s) => !s.done).reduce((a, s) => a + s.seg.frames, 0);
-console.log(
+const isWorker = args.worker !== undefined;
+if (!isWorker) console.log(
   `[race-render] ${meta.title}: ${todo.length} segment(s), ${fmt(totalFrames / meta.fps)} of video; ` +
     `${todo.filter((s) => s.done).length} already rendered, ${fmt(pendingFrames / meta.fps)} to render.`,
 );
+
+/**
+ * Render one segment in THIS process (worker mode). Prints "@beat <percent>" at least every 5 s while frames come in,
+ * so the parent can tell a working render from a hung browser.
+ */
+async function renderSegment(s, serveUrl, workers) {
+  const inputProps = { segment: s.i, meta };
+  const partial = path.join(segDir, `${s.name}.partial.mp4`);
+  const composition = await selectComposition({ serveUrl, id: 'RaceSegment', inputProps, logLevel: 'warn', browserExecutable, timeoutInMilliseconds: 120_000 });
+  let lastBeat = 0;
+  await renderMedia({
+    composition,
+    serveUrl,
+    inputProps,
+    codec: 'h264',
+    crf: 18,
+    x264Preset: 'veryfast',
+    pixelFormat: 'yuv420p',
+    colorSpace: 'bt709',
+    enforceAudioTrack: true, // every segment has an audio stream, so they can be joined without re-encoding
+    audioCodec: 'aac',
+    outputLocation: partial,
+    concurrency: workers,
+    overwrite: true,
+    browserExecutable,
+    timeoutInMilliseconds: 120_000,
+    logLevel: 'warn',
+    onProgress: ({ progress }) => {
+      const now = Date.now();
+      if (now - lastBeat > 5000 || progress === 1) {
+        lastBeat = now;
+        console.log(`@beat ${Math.floor(progress * 100)}`);
+      }
+    },
+  });
+  fs.renameSync(partial, s.file);
+  fs.writeFileSync(s.marker, JSON.stringify({ fingerprint: s.fp, frames: s.seg.frames, renderedAt: new Date().toISOString() }, null, 1));
+}
+
+if (isWorker) {
+  const s = todo.find((t) => t.i === parseInt(args.worker, 10));
+  if (!s) fail(`no segment ${args.worker}`);
+  await renderSegment(s, args['serve-url'], Math.max(1, parseInt(args.workers ?? '1', 10) || 1));
+  process.exit(0);
+}
+
+// ------------------------------------------------------------------ parent: one child process per segment
+let current = null; // running child, so Stop / Ctrl+C also ends it and its browser
+function killTree(child) {
+  if (!child || child.exitCode !== null) return;
+  if (process.platform === 'win32') spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true });
+  else {
+    try {
+      process.kill(-child.pid, 'SIGKILL'); // whole process group: node + its browser
+    } catch {
+      child.kill('SIGKILL');
+    }
+  }
+}
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => {
+  killTree(current);
+  process.exit(130);
+});
+
+/** Run a worker for one segment. Kills it if no heartbeat for watchdogMs (hung browser). */
+function runWorker(s, serveUrl, workers) {
+  return new Promise((resolve) => {
+    const argv = [fileURLToPath(import.meta.url), '--race-dir', raceDir, '--worker', String(s.i), '--serve-url', serveUrl, '--workers', String(workers), '--cache', cacheDir];
+    if (browserExecutable) argv.push('--browser', browserExecutable);
+    const child = spawn(process.execPath, argv, { cwd: moduleRoot, windowsHide: true, detached: process.platform !== 'win32', env: process.env });
+    current = child;
+    let lastBeat = Date.now();
+    let shown = -25;
+    let hung = false;
+    const tail = [];
+    let buf = '';
+    const onData = (d) => {
+      buf += d.toString();
+      const parts = buf.split(/\r?\n/);
+      buf = parts.pop();
+      for (const line of parts) {
+        const m = line.match(/^@beat (\d+)/);
+        if (m) {
+          lastBeat = Date.now();
+          const pct = +m[1];
+          if (pct >= shown + 25) {
+            shown = pct - (pct % 25);
+            process.stdout.write(`  ${s.name}: ${pct}%\r`);
+          }
+          continue;
+        }
+        if (/memory amounts|Memory reported|docker run|lower amount of memory/i.test(line)) continue;
+        tail.push(line);
+        if (tail.length > 40) tail.shift();
+        if (line.trim()) console.log(line);
+      }
+    };
+    child.stdout.on('data', onData);
+    child.stderr.on('data', onData);
+    const watchdog = setInterval(() => {
+      if (Date.now() - lastBeat > watchdogMs) {
+        hung = true;
+        console.warn(`\n[race-render] ${s.name} made no progress for ${watchdogMs / 1000} s (browser hung): restarting it.`);
+        killTree(child);
+      }
+    }, 5000);
+    child.on('exit', (code) => {
+      clearInterval(watchdog);
+      current = null;
+      resolve({ ok: code === 0 && fs.existsSync(s.file), hung, tail: tail.join('\n') });
+    });
+  });
+}
 
 const report = { race: meta.id, title: meta.title, seed: meta.seed, winner: meta.winner, startedAt: new Date().toISOString(), concurrency, segments: [] };
 if (pendingFrames > 0) {
@@ -158,47 +276,17 @@ if (pendingFrames > 0) {
       report.segments.push({ name: s.name, frames: s.seg.frames, skipped: true });
       continue;
     }
-    const inputProps = { segment: s.i, meta };
-    const composition = await selectComposition({ serveUrl, id: 'RaceSegment', inputProps, logLevel: 'warn', browserExecutable, timeoutInMilliseconds: 120_000 });
-    const partial = path.join(segDir, `${s.name}.partial.mp4`);
     const ts = Date.now();
-    let last = -25;
+    // a crashed or hung browser (usually out of memory) is retried up to 3 more times, each time with half the workers
+    let workers = concurrency;
     for (let attempt = 1; ; attempt++) {
-      try {
-        await renderMedia({
-          composition,
-          serveUrl,
-          inputProps,
-          codec: 'h264',
-          crf: 18,
-          x264Preset: 'veryfast',
-          pixelFormat: 'yuv420p',
-          colorSpace: 'bt709',
-          enforceAudioTrack: true, // every segment has an audio stream, so they can be joined without re-encoding
-          audioCodec: 'aac',
-          outputLocation: partial,
-          concurrency,
-          overwrite: true,
-          browserExecutable,
-          timeoutInMilliseconds: 120_000,
-          logLevel: 'warn',
-          onProgress: ({ progress }) => {
-            const pct = Math.floor(progress * 100);
-            if (pct >= last + 25) {
-              last = pct;
-              process.stdout.write(`  ${s.name}: ${pct}%\r`);
-            }
-          },
-        });
-        break;
-      } catch (e) {
-        const crash = /Target closed|Session closed|browser crashed|Timeout \(\d+ms\) exceeded|Page crashed/i.test(String(e?.message ?? e));
-        if (attempt >= 2 || !crash) throw e;
-        console.warn(`\n[race-render] browser crashed on ${s.name}; retrying once...`);
-      }
+      const res = await runWorker(s, serveUrl, workers);
+      if (res.ok) break;
+      if (attempt >= 4) fail(`${s.name} failed 4 times. Last output:\n${res.tail}\nRun the same command again to retry (finished parts are kept), or use fewer workers.`);
+      workers = Math.max(1, Math.floor(workers / 2));
+      console.warn(`[race-render] ${s.name} ${res.hung ? 'hung' : 'crashed'} (attempt ${attempt} of 4); retrying with ${workers} worker(s) in 5 s...`);
+      await new Promise((r) => setTimeout(r, 5000));
     }
-    fs.renameSync(partial, s.file);
-    fs.writeFileSync(s.marker, JSON.stringify({ fingerprint: s.fp, frames: s.seg.frames, renderedAt: new Date().toISOString() }, null, 1));
     const secs = (Date.now() - ts) / 1000;
     renderedFrames += s.seg.frames;
     const spf = (Date.now() - t0) / 1000 / renderedFrames;

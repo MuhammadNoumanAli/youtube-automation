@@ -5,9 +5,19 @@
 
 export type RaceElement =
   | { type: 'wall'; a: [number, number]; b: [number, number]; r: number }
-  | { type: 'peg'; c: [number, number]; r: number }
+  | { type: 'peg'; style?: 'big'; c: [number, number]; r: number }
+  | { type: 'poly'; style?: 'shape'; points: [number, number][]; r: number; closed?: boolean }
+  | {
+      type: 'spinpoly';
+      style?: 'gear' | 'shape' | 'slat' | 'bucket';
+      c: [number, number];
+      /** relative to c, before rotation */
+      points: [number, number][];
+      r: number;
+      closed?: boolean;
+    }
   | { type: 'pad'; a: [number, number]; b: [number, number]; r: number; kick: number; cooldown: number }
-  | { type: 'bumper'; c: [number, number]; r: number; kick: number; cooldown: number }
+  | { type: 'bumper'; style?: 'big'; c: [number, number]; r: number; kick: number; cooldown: number }
   | {
       type: 'rotor';
       style?: 'seesaw' | 'wheel' | 'flap';
@@ -23,7 +33,7 @@ export type RaceElement =
   | { type: 'pendulum'; pivot: [number, number]; len: number; rod: number; bobR: number; amp: number; period: number; phase: number }
   | { type: 'slider'; a: [number, number]; b: [number, number]; r: number; axis: [number, number]; amp: number }
   | { type: 'belt'; a: [number, number]; b: [number, number]; r: number; speed: number; flip: number }
-  | { type: 'spinner'; c: [number, number]; len: number; r: number; arms: number; speed: number; phase: number }
+  | { type: 'spinner'; style?: 'paddle'; c: [number, number]; len: number; r: number; arms: number; speed: number; phase: number }
   | {
       type: 'gate';
       a: [number, number];
@@ -69,6 +79,8 @@ export interface StageData {
   balls: string[];
   /** Per ball: [x2, y2, deg, x2, y2, deg, ...], one triple per frame. */
   tracks: number[][];
+  /** Rockfall boulders: drawn from frame `start`, positions [x2, y2, deg, ...] (absent in older replays). */
+  boulders?: { start: number; r: number; t: number[] }[];
   /** Per kinematic element index: spinner angle in tenths of a degree, or gate 1 = closed / 0 = open, per frame. */
   kin: Record<string, number[]>;
   events: RaceEvent[];

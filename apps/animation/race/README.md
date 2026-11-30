@@ -86,14 +86,16 @@ finish pops, winner ding, elimination sound, podium sparkle (all original, from 
 | `seed` | any number or text; change it for a different race with the same settings |
 | `courseWidth` | `1` (default, full width) down to `0.5`: squeezes the walls toward the centre and rebuilds every hurdle inside them, so a small field races almost single file |
 | `flow` | `"wide"` (default) or `"single"`: one-ball passages. Drop chutes, funnel necks, slider slots and the space between mixed hurdles shrink to about a ball and a half, and the final's ramps get swinging hammers over their landing zones. In the last stage, where only a couple of balls are left and there is no queue to throttle, the bob hangs low enough to strike a ball rolling underneath it. Intended for 24 or fewer countries; a big field would jam behind every chute |
+| `uniqueBands` | `true`: a short-race mode where no hurdle type appears twice in the whole race. Each stage stacks two hurdles the race has never used (the checker refuses a plan with too few types), and the final is kept as a mix. Needs `templates: ["mix"]`; one-ball races have 21 usable types, so up to 10 stages. The race file is refused if it asks for more hurdles than exist |
 | `fps`, `ballRadius`, `maxStageSeconds`, `introSeconds`, `podiumSeconds` | optional |
 
 Stage types, all randomised from the seed:
 
 - **`mix` – mixed hurdles (a new course every stage)**: 3–5 rows of obstacles stacked between the hopper and the
-  finish, picked from 14 hurdles (`race/bands.mjs`). A hurdle never appears twice in one stage, and the next stage
+  finish, picked from 22 hurdles (`race/bands.mjs`). A hurdle never appears twice in one stage, and the next stage
   skips every hurdle the previous stage used, so the course in front of the viewers is always new. With all types
-  allowed, about 85% of stages are mixed.
+  allowed, about 85% of stages are mixed. With `uniqueBands`, each stage is two rows and the race as a whole never
+  repeats a hurdle.
   - **Seesaws** (green): a hinged flap on each side wall, with its free end over the drop lane of the hurdle above,
     and a centre seesaw below. A landing ball dives inwards on the flap and the centre bar tips whoever comes down
     the middle towards a side, so no lane slips past untouched
@@ -112,6 +114,17 @@ Stage types, all randomised from the seed:
   - **Trapdoor floor**: a row of timed hatches that opens in a wave and rains the whole field down
   - **Bumper field**: staggered pinball bumpers that throw balls back up the course
   - **Pinball pegs**, **spinners**, **funnels**, **slides** (with trapdoors and jump pads)
+  - **Gear grinder**: a spiked gear spins in a funnel neck; balls squeeze past either side or get flung by the teeth
+  - **Shape field**: triangles, squares and diamonds at odd angles (no flat tops, so nothing rests on them); about a
+    third of them spin
+  - **Flip slats**: rows of bars that snap from one slant to the other, tossing balls left, then right
+  - **Giant paddles**: two or three huge red-and-grey bars turning slowly against each other
+  - **Staircase**: steps down across the course, balls hop from step to step (treads slope down: no pockets)
+  - **Tipping buckets**: green cups catch balls and every few seconds tip them out, alternating sides
+  - **Rockfall**: heavy grey boulders (5x a marble's mass) drop onto a ramp and roll down through the field,
+    shoving marbles back; they disappear when they leave the ramp so they never block a later hurdle
+  - **Giant pegs**: rows of big round posts, some of them bumpers
+  With more than 80 balls, a narrow exit (gear, funnel) is never followed by a single ramp, so big fields don't queue.
 - Classic courses: `zigzag` (switchback ramps), `plinko` (peg board + run-out ramp), `funnels` (three bottlenecks),
   `gates` (ramps with timed red/green gates), `spinners` (rotating bars + run-out ramp). Each template has ten names.
 
@@ -132,8 +145,9 @@ Marbles bounce livelier off walls and each other, and three twists give the back
   and the fastest at the top.
 
 All of it comes from the seed, nothing is aimed at a country. A stage ends when enough marbles have crossed the finish
-line; the last ones are out. A marble that has barely moved for 4 seconds gets a small random nudge (rare, counted in
-the log). At `maxStageSeconds` (90 s) the rest are ranked by how far down the course they are ("TIME UP"). Pick the
+line (or lands on the pile of finished marbles in the tray); the last ones are out. A marble that has barely moved
+for 4 seconds, or has got no further down the course for 12 seconds (riding a sliding panel), gets a small random
+nudge; a marble packed in a queue gets 8 / 20 seconds instead (rare, counted in the log). At `maxStageSeconds` (90 s) the rest are ranked by how far down the course they are ("TIME UP"). Pick the
 seed before you look at the result if you tell viewers the race is random.
 
 ## Countries and flags

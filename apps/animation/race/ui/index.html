@@ -138,7 +138,7 @@
 <script>
 const $ = (id) => document.getElementById(id);
 const CONT = ['All', 'Europe', 'Asia', 'Africa', 'Americas', 'Oceania'];
-const TPL_LABEL = { mix: '<b>Mixed hurdles</b> (12 hurdle types, 3-5 stacked per stage, a brand-new course every stage)', zigzag: 'Zigzag ramps', plinko: 'Plinko pegs', funnels: 'Funnels', gates: 'Timed gates', spinners: 'Spinners' };
+const TPL_LABEL = { mix: '<b>Mixed hurdles</b> (22 hurdle types incl. gears, paddles, buckets, boulders; 3-5 stacked per stage, a brand-new course every stage)', zigzag: 'Zigzag ramps', plinko: 'Plinko pegs', funnels: 'Funnels', gates: 'Timed gates', spinners: 'Spinners' };
 let info = null, selected = new Set(), cont = 'All', mode = 'perStage', spriteReady = false, serverInstance = null;
 const fmt = (s) => s < 60 ? `${s}s` : s < 3600 ? `${Math.floor(s/60)}m ${s%60}s` : `${Math.floor(s/3600)}h ${Math.round((s%3600)/60)}m`;
 const api = async (url, body) => {

@@ -68,7 +68,13 @@ const trapdoorCut = (u0, u1, closed) => ({ u0, u1, make: (a, b) => ({ type: 'gat
 /** Outer walls and the collecting tray, shared by every template. */
 function frameElements() {
   const { x0, x1, floorY } = LAYOUT;
-  return [wall(x0, -400, x0, floorY), wall(x1, -400, x1, floorY), wall(x0, floorY, x1, floorY)];
+  return [
+    wall(x0, -400, x0, floorY),
+    wall(x1, -400, x1, floorY),
+    wall(x0, floorY, x1, floorY),
+    // ceiling just above the screen: a ball flung high by a flap, pad or paddle bounces back instead of flying out
+    { type: 'wall', a: [x0, -45], b: [x1, -45], r: W, hidden: true },
+  ];
 }
 
 /** Hopper (two side walls + a floor gate) sized for `count` balls, and the spawn points inside it. */
@@ -295,7 +301,7 @@ function spinners(rng, r, count, twists) {
 }
 
 /** Mixed course: hopper first (its width decides where the balls enter), then 3-5 fresh hurdle bands. */
-function mix(rng, r, count, twists, avoidBands = [], takenNames = [], tight = false) {
+function mix(rng, r, count, twists, avoidBands = [], takenNames = [], tight = false, unique = false) {
   const cx = rng.range(LAYOUT.x0 + 420, LAYOUT.x1 - 420);
   const hop = hopper(cx, count, r, GATE_OPEN_S);
   const course = composeMix(rng, {
@@ -308,8 +314,9 @@ function mix(rng, r, count, twists, avoidBands = [], takenNames = [], tight = fa
     avoid: avoidBands,
     takenNames,
     tight,
+    unique,
   });
-  return { elements: course.elements, hopperCx: cx, name: course.name, bands: course.bands };
+  return { elements: course.elements, hopperCx: cx, name: course.name, bands: course.bands, spawners: course.spawners };
 }
 
 const BUILDERS = {
@@ -334,12 +341,12 @@ export const TEMPLATE_BANDS = {
  * Build one stage.
  * @returns {{ template, name, theme, elements, spawn, hopper, finishY, gateOpenAt }}
  */
-export function buildStage({ template, rng, ballR, count, twists = DEFAULT_TWISTS, avoidBands = [], takenNames = [], tight = false }) {
+export function buildStage({ template, rng, ballR, count, twists = DEFAULT_TWISTS, avoidBands = [], takenNames = [], tight = false, uniqueBands = false }) {
   const build = BUILDERS[template];
   if (!build) throw new Error(`unknown stage template "${template}" (have: ${TEMPLATES.join(', ')})`);
   const course =
     template === 'mix'
-      ? build(rng, ballR, count, { ...DEFAULT_TWISTS, ...twists }, avoidBands, takenNames, tight)
+      ? build(rng, ballR, count, { ...DEFAULT_TWISTS, ...twists }, avoidBands, takenNames, tight, uniqueBands)
       : build(rng, ballR, count, { ...DEFAULT_TWISTS, ...twists }, tight);
   const hop = hopper(course.hopperCx, count, ballR, GATE_OPEN_S);
   let name = course.name;
@@ -351,6 +358,7 @@ export function buildStage({ template, rng, ballR, count, twists = DEFAULT_TWIST
     template,
     name,
     bands: course.bands,
+    spawners: course.spawners ?? [],
     theme: rng.pick(THEMES),
     elements: [...frameElements(), ...hop.elements, ...course.elements],
     spawn: hop.spawn,

@@ -17,6 +17,12 @@
  *   { type: 'slider',  a, b, r, axis: [x, y], amp, period, phase }   bar moving back and forth along `axis`
  *   { type: 'belt',    a, b, r, speed, flip }                       conveyor: surface moves at `speed` px/s along a->b,
  *        reversing direction every `flip` seconds (0 = never)
+ *   { type: 'poly',    points: [[x, y]...], r, closed }          fixed polygon / polyline (triangles, steps, deflectors)
+ *   { type: 'spinpoly', c, points, r, closed, motion }           polygon around c (points relative to c), moved by `motion`:
+ *        { kind: 'spin', speed, phase }                 turns continuously (gears, spinning shapes, paddles)
+ *        { kind: 'flip', amp, period, phase }           snaps between +amp and -amp (flipping slats)
+ *        { kind: 'dump', angle, period, phase }         holds still, then tips over by `angle` and back (buckets)
+ * Balls have a mass (default 1): heavy boulders (mass 4+) shove marbles aside.
  * Pads and bumpers act on a ball at most once per `cooldown` seconds, so nothing bounces forever.
  */
 
@@ -81,6 +87,41 @@ export function rotorSegments(el, theta) {
     out.push([el.c[0] - dx, el.c[1] - dy, el.c[0] + dx, el.c[1] + dy]);
   }
   return out;
+}
+
+/** Angle (radians) of a moving polygon at time t. */
+export function spinpolyAngle(el, t) {
+  const m = el.motion;
+  if (m.kind === 'spin') return m.phase + m.speed * t;
+  if (m.kind === 'flip') return m.amp * Math.max(-1, Math.min(1, 1.8 * Math.sin((2 * Math.PI * t) / m.period + m.phase)));
+  if (m.kind === 'dump') {
+    // upright 60% of the cycle, tip over (15%), hold (10%), come back (15%)
+    const u = (((t / m.period + m.phase) % 1) + 1) % 1;
+    const ease = (x) => x * x * (3 - 2 * x);
+    const k = u < 0.6 ? 0 : u < 0.75 ? ease((u - 0.6) / 0.15) : u < 0.85 ? 1 : 1 - ease((u - 0.85) / 0.15);
+    return m.angle * k;
+  }
+  return 0;
+}
+
+/** Edges of a polygon (absolute points) as segments. */
+export function polyEdges(points, closed) {
+  const out = [];
+  const n = points.length;
+  for (let i = 0; i < (closed ? n : n - 1); i++) {
+    const a = points[i];
+    const b = points[(i + 1) % n];
+    out.push([a[0], a[1], b[0], b[1]]);
+  }
+  return out;
+}
+
+/** Absolute points of a moving polygon at time t. */
+export function spinpolyPoints(el, t) {
+  const a = spinpolyAngle(el, t);
+  const c = Math.cos(a);
+  const s = Math.sin(a);
+  return el.points.map(([x, y]) => [el.c[0] + x * c - y * s, el.c[1] + x * s + y * c]);
 }
 
 /** Is a gate solid at time t? */
@@ -166,6 +207,7 @@ export class World {
     this.belts = [];
     /** Ball-driven rotors with their state: { el, idx, theta, omega } */
     this.rotors = [];
+    this.spinpolys = [];
     /** Pad and bumper hits since the last takeHits(): [{ ball, el }] */
     this.hits = [];
     elements.forEach((el, idx) => {
@@ -181,6 +223,8 @@ export class World {
       else if (el.type === 'slider') this.sliders.push(el);
       else if (el.type === 'belt') this.belts.push(el);
       else if (el.type === 'rotor') this.rotors.push({ el, idx, theta: el.rest ?? 0, omega: 0 });
+      else if (el.type === 'poly') for (const [ax, ay, bx, by] of polyEdges(el.points, el.closed !== false)) this.statics.insert({ ax, ay, bx, by, r: el.r });
+      else if (el.type === 'spinpoly') this.spinpolys.push(el);
       else throw new Error(`unknown element type "${el.type}"`);
     });
   }
@@ -196,8 +240,13 @@ export class World {
     return h;
   }
 
+  removeBall(b) {
+    const i = this.balls.indexOf(b);
+    if (i >= 0) this.balls.splice(i, 1);
+  }
+
   addBall(x, y, r) {
-    const b = { x, y, vx: 0, vy: 0, r, angle: 0, av: 0, cool: {} };
+    const b = { x, y, vx: 0, vy: 0, r, angle: 0, av: 0, cool: {}, m: 1 };
     this.balls.push(b);
     return b;
   }
@@ -238,6 +287,12 @@ export class World {
       kin.push({ seg: [be.a[0], be.a[1], be.b[0], be.b[1]], next: null, r: be.r, belt: { ux: (be.b[0] - be.a[0]) / len, uy: (be.b[1] - be.a[1]) / len, speed: be.speed * dir } });
     }
     for (const ro of this.rotors) for (const seg of rotorSegments(ro.el, ro.theta)) kin.push({ seg, next: null, r: ro.el.r, rotor: ro });
+    for (const sp of this.spinpolys) {
+      const closed = sp.closed !== false;
+      const now = polyEdges(spinpolyPoints(sp, t), closed);
+      const next = polyEdges(spinpolyPoints(sp, t + dt), closed);
+      now.forEach((seg, i) => kin.push({ seg, next: next[i], r: sp.r }));
+    }
 
     for (const b of this.balls) {
       b.vy += PHYS.gravity * dt;
@@ -359,7 +414,7 @@ export class World {
       // equal and opposite: the ball's change of momentum turns the rotor (ball mass = 1)
       const dvx = b.vx - vx0;
       const dvy = b.vy - vy0;
-      ro.omega -= ((qx - ro.el.c[0]) * dvy - (qy - ro.el.c[1]) * dvx) / ro.el.inertia;
+      ro.omega -= (((qx - ro.el.c[0]) * dvy - (qy - ro.el.c[1]) * dvx) * (b.m ?? 1)) / ro.el.inertia;
     }
   }
 
@@ -396,18 +451,21 @@ export class World {
             const d = Math.sqrt(d2);
             const nx = dx / d;
             const ny = dy / d;
-            const push = (min - d) / 2;
-            a.x -= nx * push;
-            a.y -= ny * push;
-            b.x += nx * push;
-            b.y += ny * push;
+            // heavier balls (boulders) are pushed less and shove harder
+            const ia = 1 / (a.m ?? 1);
+            const ib = 1 / (b.m ?? 1);
+            const push = (min - d) / (ia + ib);
+            a.x -= nx * push * ia;
+            a.y -= ny * push * ia;
+            b.x += nx * push * ib;
+            b.y += ny * push * ib;
             const rv = (b.vx - a.vx) * nx + (b.vy - a.vy) * ny;
             if (rv < 0) {
-              const j2 = (-(1 + PHYS.ballBounce) * rv) / 2;
-              a.vx -= j2 * nx;
-              a.vy -= j2 * ny;
-              b.vx += j2 * nx;
-              b.vy += j2 * ny;
+              const j2 = (-(1 + PHYS.ballBounce) * rv) / (ia + ib);
+              a.vx -= j2 * nx * ia;
+              a.vy -= j2 * ny * ia;
+              b.vx += j2 * nx * ib;
+              b.vy += j2 * ny * ib;
             }
           }
         }

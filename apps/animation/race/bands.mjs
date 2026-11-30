@@ -4,7 +4,7 @@
  * falling in from above (`entry`: the x range they arrive in) and lets them out at the bottom (`exit`).
  *
  * Bands: pegs, bumpers, spinners, seesaws, wheels, funnel, ramp, hammers, conveyor, sliders, wipeout, trapdoors,
- * pinch, bounce.
+ * pinch, bounce, gear, shapes, slats, paddles, stairs, buckets, rockfall, bigpegs.
  * A stage never repeats a band and never reuses a band from the stage before it, so the next hurdle is always new.
  * Every size and gap is derived from the ball radius r, so nothing is narrower than a ball (no wedging), and moving
  * parts never come closer to a wall or another part than a ball's width (no crushing).
@@ -40,6 +40,14 @@ export const BAND_NAMES = {
   trapdoors: 'Trapdoors',
   pinch: 'Pinch Gate',
   bounce: 'Springboards',
+  gear: 'Gear Grinder',
+  shapes: 'Shape Field',
+  slats: 'Flip Slats',
+  paddles: 'Giant Paddles',
+  stairs: 'Staircase',
+  buckets: 'Tipping Buckets',
+  rockfall: 'Rockfall',
+  bigpegs: 'Giant Pegs',
 };
 export const BANDS = Object.keys(BAND_NAMES);
 
@@ -385,6 +393,227 @@ function trapdoors(rng, { r, y0 }) {
   return { elements: els, h: 24, exit: full };
 }
 
+
+// ------------------------------------------------------------------ hurdles from the reference videos
+
+/**
+ * Gear grinder: a funnel whose neck holds a spinning spiked gear. Balls pass on either side of it (each side wider
+ * than a ball, even for a ball caught between two teeth), and the teeth fling whoever lands on top.
+ */
+function gear(rng, { r, count, y0, tight }) {
+  const Ro = rng.range(36, 48);
+  const teeth = rng.int(8, 11);
+  const Ri = Ro - Math.max(10, Ro * 0.28);
+  // gear tip circle to the wall end, centre to centre; wider for big crowds so the queue keeps moving
+  const pass = (tight ? 2 * r + 14 : count > 80 ? 3.4 * r + 16 : 2.6 * r + 14) + W + 3;
+  const neck = 2 * (Ro + pass);
+  const margin = Math.min((X1 - X0) / 2, Math.max(neck / 2 + 160, 260));
+  const nx = rng.range(X0 + margin, X1 - margin);
+  const h = rng.range(125, 145);
+  const pts = [];
+  for (let i = 0; i < teeth * 2; i++) {
+    const a = (i * Math.PI) / teeth;
+    const rad = i % 2 ? Ri : Ro;
+    pts.push([Math.cos(a) * rad, Math.sin(a) * rad]);
+  }
+  const els = [
+    wall(X0, y0, nx - neck / 2, y0 + h),
+    wall(X1, y0, nx + neck / 2, y0 + h),
+    { type: 'spinpoly', style: 'gear', c: [nx, y0 + h], points: pts, r: 3, closed: true, motion: { kind: 'spin', speed: (rng() < 0.5 ? -1 : 1) * rng.range(1.6, 3.0), phase: rng.range(0, 6.28) } },
+  ];
+  return { elements: els, h: h + Ro + 8, exit: { x0: nx - neck / 2, x1: nx + neck / 2 } };
+}
+
+/** Regular polygon points around (0, 0). */
+function regular(n, R, rot) {
+  return Array.from({ length: n }, (_, i) => {
+    const a = rot + (i * 2 * Math.PI) / n;
+    return [Math.cos(a) * R, Math.sin(a) * R];
+  });
+}
+/** True if a face of the polygon points (almost) straight up: a ball could sit on it. */
+function hasFlatTop(pts) {
+  for (let i = 0; i < pts.length; i++) {
+    const [ax, ay] = pts[i];
+    const [bx, by] = pts[(i + 1) % pts.length];
+    const mx = (ax + bx) / 2;
+    const my = (ay + by) / 2;
+    let nx = -(by - ay);
+    let ny = bx - ax;
+    if (nx * mx + ny * my < 0) {
+      nx = -nx;
+      ny = -ny;
+    }
+    if (ny / Math.hypot(nx, ny) < -0.96) return true; // within ~16 degrees of straight up
+  }
+  return false;
+}
+
+/** Shape field: triangles, squares and diamonds scattered at odd angles; about a third of them spin. */
+function shapes(rng, { r, y0 }) {
+  const Rmax = rng.range(40, 52);
+  const cell = 2 * Rmax + Math.max(5.4 * r, 84);
+  const margin = Rmax + 2.6 * r + 12;
+  const usable = X1 - X0 - 2 * margin;
+  const cols = Math.max(2, Math.floor(usable / cell) + 1);
+  const sx = usable / (cols - 1);
+  const rows = rng.int(2, 3);
+  const rowSp = cell * 0.85;
+  const els = [];
+  for (let row = 0; row < rows; row++) {
+    const stag = row % 2 === 1;
+    const n = stag ? cols - 1 : cols;
+    for (let c = 0; c < n; c++) {
+      const cx = X0 + margin + (stag ? sx / 2 : 0) + c * sx + rng.range(-6, 6);
+      const cy = y0 + Rmax + 8 + row * rowSp;
+      const kind = rng.pick([3, 4, 4, 3]);
+      const R = Rmax * rng.range(0.8, 1);
+      if (rng() < 0.35) {
+        els.push({ type: 'spinpoly', style: 'shape', c: [cx, cy], points: regular(kind, R, 0), r: 3, closed: true, motion: { kind: 'spin', speed: (rng() < 0.5 ? -1 : 1) * rng.range(0.8, 1.7), phase: rng.range(0, 6.28) } });
+      } else {
+        let pts;
+        for (let k = 0; k < 20; k++) {
+          pts = regular(kind, R, rng.range(0, 6.28));
+          if (!hasFlatTop(pts)) break;
+        }
+        els.push({ type: 'poly', style: 'shape', points: pts.map(([x, y]) => [cx + x, cy + y]), r: 3, closed: true });
+      }
+    }
+  }
+  return { elements: els, h: (rows - 1) * rowSp + 2 * Rmax + 16, exit: full };
+}
+
+/** Flip slats: a row (or two) of bars that snap from one slant to the other, tossing balls left, then right. */
+function slats(rng, { r, y0 }) {
+  const L = rng.range(55, 72);
+  const amp = rng.range(0.55, 0.85);
+  const rows = rng() < 0.4 ? 2 : 1;
+  const margin = L + 2.6 * r + 12;
+  const minD = 2 * L + Math.max(3 * r, 44);
+  const usable = X1 - X0 - 2 * margin;
+  const n = Math.max(2, Math.floor(usable / minD) + 1);
+  const d = usable / (n - 1);
+  const rise = L * Math.sin(amp);
+  const rowSp = 2 * rise + Math.max(5 * r, 60);
+  const els = [];
+  for (let row = 0; row < rows; row++) {
+    const period = rng.range(2.4, 3.8);
+    const phase = rng.range(0, 6.28);
+    const cnt = row === 1 ? n - 1 : n;
+    for (let i = 0; i < cnt; i++) {
+      const cx = X0 + margin + (row === 1 ? d / 2 : 0) + i * d;
+      els.push({ type: 'spinpoly', style: 'slat', c: [cx, y0 + rise + 8 + row * rowSp], points: [[-L, 0], [L, 0]], r: 6, closed: false, motion: { kind: 'flip', amp, period, phase } });
+    }
+  }
+  return { elements: els, h: (rows - 1) * rowSp + 2 * rise + 16, exit: full };
+}
+
+/** Giant paddles: two or three huge slow bars turning against each other. */
+function paddles(rng, { r, y0 }) {
+  const span = X1 - X0;
+  const n = span > 1100 && rng() < 0.5 ? 3 : 2;
+  const tr = rng.range(16, 22);
+  const sp = span / n;
+  const len = Math.min(118, sp / 2 - tr - 3 * r - 6);
+  const cy = y0 + len + tr + 8;
+  const dir = rng() < 0.5 ? 1 : -1;
+  const speed = rng.range(0.8, 1.5);
+  const els = [];
+  for (let i = 0; i < n; i++)
+    els.push({ type: 'spinner', style: 'paddle', c: [X0 + sp * (i + 0.5), cy], len, r: tr, arms: 1, speed: (i % 2 ? -1 : 1) * dir * speed * rng.range(0.85, 1.15), phase: rng.range(0, 6.28) });
+  return { elements: els, h: 2 * (len + tr) + 16, exit: full };
+}
+
+/** Staircase: steps going down across the course; balls hop from step to step. Treads slope down: no pockets. */
+function stairs(rng, ctx) {
+  const { r, y0, entry, twists } = ctx;
+  const gapEnd = Math.max(5 * r, 110);
+  const centre = (entry.x0 + entry.x1) / 2;
+  const dir = narrow(entry) ? (centre < (X0 + X1) / 2 ? 1 : -1) : rng() < 0.5 ? 1 : -1;
+  const n = rng.int(4, 6);
+  const span = X1 - X0 - gapEnd;
+  const tl = span / n;
+  const rh = rng.range(18, 26);
+  const tilt = 0.09;
+  const padStep = twists.pads && rng() < 0.5 ? rng.int(1, n - 1) : -1;
+  const els = [];
+  let x = dir === 1 ? X0 : X1;
+  let y = y0 + 8;
+  for (let i = 0; i < n; i++) {
+    const xe = x + dir * tl;
+    const ye = y + tl * tilt;
+    if (i === padStep) els.push({ type: 'pad', a: [x, y], b: [xe, ye], r: W, kick: rng.range(480, 580), cooldown: 1.5 });
+    else els.push(wall(x, y, xe, ye));
+    if (i < n - 1) els.push(wall(xe, ye, xe, ye + rh));
+    x = xe;
+    y = ye + rh;
+  }
+  const bottom = y - rh;
+  const exit = dir === 1 ? { x0: X1 - gapEnd, x1: X1 } : { x0: X0, x1: X0 + gapEnd };
+  return { elements: els, h: bottom - y0 + 14, exit };
+}
+
+/** Tipping buckets: cups that catch balls and every few seconds tip them out, left or right. */
+function buckets(rng, { r, y0 }) {
+  const w = Math.max(4.4 * r, 60);
+  const d = Math.max(2.4 * r, 38);
+  const Rs = Math.hypot(w / 2, d) + 4;
+  const margin = Rs + 2.6 * r + 12;
+  const minSp = 2 * Rs + 2.6 * r + 12;
+  const usable = X1 - X0 - 2 * margin;
+  const n = Math.max(2, Math.min(6, Math.floor(usable / minSp) + 1));
+  const sp = usable / (n - 1);
+  const els = [];
+  for (let i = 0; i < n; i++) {
+    els.push({
+      type: 'spinpoly',
+      style: 'bucket',
+      c: [X0 + margin + i * sp, y0 + Rs + 6],
+      points: [[-w / 2, 0], [-w / 2, d], [w / 2, d], [w / 2, 0]],
+      r: 4,
+      closed: false,
+      // tips well inside the 4 s anti-jam window, alternate sides
+      motion: { kind: 'dump', angle: (i % 2 ? -1 : 1) * rng.range(2.1, 2.4), period: rng.range(2.4, 3.4), phase: rng.range(0, 1) },
+    });
+  }
+  return { elements: els, h: 2 * Rs + 14, exit: full };
+}
+
+/** Rockfall: heavy grey boulders drop onto a ramp and roll down through the marbles, knocking them back. */
+function rockfall(rng, ctx) {
+  const { r, y0 } = ctx;
+  const rb = Math.max(16, 1.5 * r);
+  const g = rampGeom(rng, { ...ctx, y0: y0 + 2 * rb + 24 });
+  const els = pieces(g.sx, g.sy, g.ex, g.ey, rampCuts(rng, g, { ...ctx, twists: { ...ctx.twists, pads: false } }));
+  const h = g.ey - y0 + 14;
+  const lo = Math.min(g.sx, g.sx + (g.ex - g.sx) * 0.7);
+  const hi = Math.max(g.sx, g.sx + (g.ex - g.sx) * 0.7);
+  const spawners = [{ x0: lo + rb + 8, x1: hi - rb - 8, y: y0 + rb + 4, r: rb, mass: 5, every: rng.range(1.0, 1.6), offset: rng.range(0, 1), killY: y0 + h + rb }];
+  const exit = g.dir === 1 ? { x0: X1 - g.gap, x1: X1 } : { x0: X0, x1: X0 + g.gap };
+  return { elements: els, h, exit, spawners };
+}
+
+/** Giant pegs: rows of big round posts; some of them are bumpers. */
+function bigpegs(rng, { r, twists, y0 }) {
+  const R = rng.range(26, 40);
+  const cell = 2 * R + Math.max(5.2 * r, 80);
+  const margin = R + 2.6 * r + 12;
+  const usable = X1 - X0 - 2 * margin;
+  const cols = Math.max(2, Math.floor(usable / cell) + 1);
+  const sx = usable / (cols - 1);
+  const rowSp = cell * 0.8;
+  const els = [];
+  for (let row = 0; row < 2; row++) {
+    const stag = row === 1;
+    for (let c = 0; c < (stag ? cols - 1 : cols); c++) {
+      const cxy = [X0 + margin + (stag ? sx / 2 : 0) + c * sx + rng.range(-5, 5), y0 + R + 8 + row * rowSp];
+      if (twists.bumpers && rng() < 0.3) els.push({ type: 'bumper', style: 'big', c: cxy, r: R, kick: rng.range(380, 460), cooldown: 0.4 });
+      else els.push({ type: 'peg', style: 'big', c: cxy, r: R });
+    }
+  }
+  return { elements: els, h: rowSp + 2 * R + 16, exit: full };
+}
+
 const BUILD = {
   pegs,
   bumpers,
@@ -400,6 +629,14 @@ const BUILD = {
   trapdoors,
   pinch,
   bounce,
+  gear,
+  shapes,
+  slats,
+  paddles,
+  stairs,
+  buckets,
+  rockfall,
+  bigpegs,
 };
 
 const SUFFIXES = ['Gauntlet', 'Mayhem', 'Run', 'Chaos', 'Express', 'Alley', 'Showdown', 'Circuit', 'Blitz', 'Frenzy', 'Squeeze', 'Sprint'];
@@ -408,28 +645,50 @@ const SUFFIXES = ['Gauntlet', 'Mayhem', 'Run', 'Chaos', 'Express', 'Alley', 'Sho
  * Compose a mixed course between yStart and yEnd. Bands never repeat inside a stage, and `avoid` (the hurdle types of
  * the stage before) is skipped, so the viewer gets a visibly new course on every step. The name is unique per race
  * when `takenNames` is passed.
+ *
+ * `unique`: the strong mode used by short races. The caller passes every hurdle used by *all* earlier stages in
+ * `avoid`, and the band only stacks two of the hurdles it has never seen, so no hurdle type shows up twice in the
+ * whole race. There is no fallback to an avoided band; the stage just gets one hurdle if two cannot fit.
  * @returns {{ elements, bands: string[], name: string }}
  */
-export function composeMix(rng, { r, count, twists, entry, yStart = 250, yEnd = 930, avoid = [], takenNames = [], tight = false }) {
+export function composeMix(rng, { r, count, twists, entry, yStart = 250, yEnd = 930, avoid = [], takenNames = [], tight = false, unique = false }) {
   // the bumper field and the trapdoor floor are the twist bands: switching a twist off removes its hurdle
   const allowedBands = BANDS.filter(
-    (b) => (b !== 'bumpers' || twists.bumpers) && (b !== 'trapdoors' || twists.shortcuts) && (b !== 'bounce' || twists.pads),
+    (b) =>
+      (b !== 'bumpers' || twists.bumpers) &&
+      (b !== 'trapdoors' || twists.shortcuts) &&
+      (b !== 'bounce' || twists.pads) &&
+      // boulders need room: not in one-ball (tight) courses
+      (b !== 'rockfall' || !tight),
   );
   // free space between rows: one ball high in tight races, so a crowd has to trickle through
   const gapY = tight ? Math.max(2.3 * r + 12, 30) : Math.max(2.6 * r + 10, 36);
   const els = [];
+  const spawners = [];
   const used = [];
   let y = yStart;
   let e = entry;
-  const want = rng.int(3, 5);
-  for (let tries = 0; used.length < want && tries < 80; tries++) {
-    const fresh = allowedBands.filter((b) => !used.includes(b) && !avoid.includes(b));
-    const pool = fresh.length ? fresh : allowedBands.filter((b) => !used.includes(b));
+  // a unique-hurdle short race stacks two bands per stage; normal stages stack three to five
+  const want = unique ? 2 : rng.int(3, 5);
+  const tried = new Set(); // a band that was too tall at this y can never fit lower down either
+  const RAMPS = ['hammers', 'ramp', 'rockfall', 'stairs'];
+  while (used.length < want) {
+    // a big field squeezed out of a narrow exit (gear, funnel) would queue for ages on a single ramp below it
+    const choke = count > 80 && narrow(e);
+    const ok = (b) => !used.includes(b) && !tried.has(b) && !(choke && RAMPS.includes(b));
+    const fresh = allowedBands.filter((b) => ok(b) && !avoid.includes(b));
+    // once every fresh band has been tried, normal stages may reuse one from the stage before; unique stages may not
+    const pool = fresh.length ? fresh : unique ? [] : allowedBands.filter(ok);
+    if (!pool.length) break;
     // after sliders, springboards usually go underneath: balls drop through a slot and bounce straight back up
     const kind = used[used.length - 1] === 'sliders' && fresh.includes('bounce') && rng() < 0.75 ? 'bounce' : rng.pick(pool);
     const res = BUILD[kind](rng, { r, count, twists, y0: y, entry: e, tight });
-    if (y + res.h > yEnd) continue; // too tall for the room left: try another band
+    if (y + res.h > yEnd) {
+      tried.add(kind); // too tall for the room left: try another band
+      continue;
+    }
     els.push(...res.elements);
+    if (res.spawners) spawners.push(...res.spawners);
     used.push(kind);
     y += res.h + gapY;
     e = res.exit;
@@ -446,5 +705,5 @@ export function composeMix(rng, { r, count, twists, entry, yStart = 250, yEnd = 
     }
   }
   if (!name) name = `${base} ${SUFFIXES[start]} II`;
-  return { elements: els, bands: used, name };
+  return { elements: els, bands: used, name, spawners };
 }

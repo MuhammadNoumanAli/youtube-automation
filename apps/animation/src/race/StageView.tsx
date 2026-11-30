@@ -76,6 +76,21 @@ const StageInner: React.FC<{ meta: RaceMeta; data: StageData }> = ({ meta, data 
         {data.elements.map((el, i) => (
           <Element key={i} el={el} kin={data.kin[i]?.[f]} wall={th.wall} accent={th.accent} flash={lastHit[i] !== undefined ? f - lastHit[i] : 99} f={f} fps={data.fps} />
         ))}
+        {(data.boulders ?? []).map((b, k) => {
+          const i = f - b.start;
+          if (i < 0 || i * 3 >= b.t.length) return null;
+          const x = b.t[i * 3] / 2;
+          const y = b.t[i * 3 + 1] / 2;
+          const rot = b.t[i * 3 + 2];
+          return (
+            <g key={`rock${k}`} transform={`translate(${x} ${y}) rotate(${rot})`}>
+              <circle r={b.r} fill="#6b6f76" stroke="#141414" strokeWidth={3} />
+              <circle cx={-b.r * 0.3} cy={-b.r * 0.35} r={b.r * 0.32} fill="#fff" opacity={0.18} />
+              <circle cx={b.r * 0.35} cy={b.r * 0.2} r={b.r * 0.16} fill="#000" opacity={0.25} />
+              <circle cx={-b.r * 0.1} cy={b.r * 0.45} r={b.r * 0.1} fill="#000" opacity={0.25} />
+            </g>
+          );
+        })}
         {data.balls.map((id, i) => {
           const p = pos(i);
           const prev = pos(i, f - 2);
@@ -242,6 +257,45 @@ const Element: React.FC<{ el: RaceElement; kin: number | undefined; wall: string
 }) => {
   const lit = flash < 6;
   switch (el.type) {
+    case 'poly': {
+      const pts = el.points.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+      return (
+        <g>
+          <polygon points={el.points.map(([x, y]) => `${x.toFixed(1)},${(y + 3).toFixed(1)}`).join(' ')} fill="#000" opacity={0.3} />
+          <polygon points={pts} fill={wall} stroke="#141414" strokeWidth={2.5} strokeLinejoin="round" />
+        </g>
+      );
+    }
+    case 'spinpoly': {
+      // moving polygon: gear (spins), shape (spins), slat (flips), bucket (tips); angle from the replay
+      const a = ((kin ?? 0) / 10) * (Math.PI / 180);
+      const c = Math.cos(a);
+      const sn = Math.sin(a);
+      const abs = el.points.map(([x, y]) => [el.c[0] + x * c - y * sn, el.c[1] + x * sn + y * c] as const);
+      const pts = abs.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+      if (el.style === 'slat') return capsule(abs[0][0], abs[0][1], abs[1][0], abs[1][1], el.r, '#ffb020');
+      if (el.style === 'bucket')
+        return (
+          <g>
+            <polyline points={pts} fill="none" stroke="#141414" strokeWidth={el.r * 2 + 4} strokeLinecap="round" strokeLinejoin="round" />
+            <polyline points={pts} fill="none" stroke="#3ad18a" strokeWidth={el.r * 2} strokeLinecap="round" strokeLinejoin="round" />
+            <circle cx={el.c[0]} cy={el.c[1]} r={6} fill="#141414" stroke="#3ad18a" strokeWidth={2} />
+          </g>
+        );
+      if (el.style === 'gear')
+        return (
+          <g>
+            <polygon points={pts} fill="#9aa0a8" stroke="#141414" strokeWidth={2.5} strokeLinejoin="round" />
+            <circle cx={el.c[0]} cy={el.c[1]} r={10} fill="#4a4f58" stroke="#141414" strokeWidth={2} />
+          </g>
+        );
+      return (
+        <g>
+          <polygon points={pts} fill="#e8e8f0" stroke="#141414" strokeWidth={2.5} strokeLinejoin="round" />
+          <circle cx={el.c[0]} cy={el.c[1]} r={4} fill="#141414" />
+        </g>
+      );
+    }
     case 'rotor': {
       // ball-driven: seesaw (bar on a stand), wall flap (hinged half-bar) or paddle wheel (arms + hub); angle from replay
       const base = ((kin ?? 0) / 10) * (Math.PI / 180);
@@ -363,11 +417,27 @@ const Element: React.FC<{ el: RaceElement; kin: number | undefined; wall: string
       return (
         <g>
           <circle cx={el.c[0]} cy={el.c[1] + 2} r={el.r} fill="#000" opacity={0.3} />
-          <circle cx={el.c[0]} cy={el.c[1]} r={el.r} fill={accent} stroke="#141414" strokeWidth={2} />
+          <circle cx={el.c[0]} cy={el.c[1]} r={el.r} fill={el.style === 'big' ? '#5d6470' : accent} stroke="#141414" strokeWidth={el.style === 'big' ? 3 : 2} />
+          {el.style === 'big' ? <circle cx={el.c[0] - el.r * 0.3} cy={el.c[1] - el.r * 0.3} r={el.r * 0.3} fill="#fff" opacity={0.15} /> : null}
         </g>
       );
     case 'spinner': {
       const base = ((kin ?? 0) / 10) * (Math.PI / 180);
+      if (el.style === 'paddle') {
+        // giant paddle: thick bar, red on one half and grey on the other (like the reference races)
+        const dx = Math.cos(base) * el.len;
+        const dy = Math.sin(base) * el.len;
+        const [cx, cy] = el.c;
+        return (
+          <g>
+            <line x1={cx - dx} y1={cy - dy + 4} x2={cx + dx} y2={cy + dy + 4} stroke="#000" strokeOpacity={0.3} strokeWidth={el.r * 2} strokeLinecap="round" />
+            <line x1={cx - dx} y1={cy - dy} x2={cx + dx} y2={cy + dy} stroke="#141414" strokeWidth={el.r * 2 + 5} strokeLinecap="round" />
+            <line x1={cx} y1={cy} x2={cx + dx} y2={cy + dy} stroke="#ff3b3b" strokeWidth={el.r * 2} strokeLinecap="round" />
+            <line x1={cx} y1={cy} x2={cx - dx} y2={cy - dy} stroke="#8a8f98" strokeWidth={el.r * 2} strokeLinecap="round" />
+            <circle cx={cx} cy={cy} r={7} fill="#141414" />
+          </g>
+        );
+      }
       const arms = Array.from({ length: el.arms }, (_, i) => {
         const a = base + (i * Math.PI) / el.arms;
         const dx = Math.cos(a) * el.len;

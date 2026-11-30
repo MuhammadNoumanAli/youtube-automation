@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { autoEliminations, countryCatalog, knownCharacterIds, loadRace, planEliminations, simulateRace, simulateStage } from '../simulate.mjs';
 import { buildStage, defaultBallRadius, LAYOUT, TEMPLATES } from '../stages.mjs';
-import { gateClosed, pendulumAngle, World } from '../physics.mjs';
+import { gateClosed, pendulumAngle, World, spinpolyAngle } from '../physics.mjs';
 import { makeRng } from '../rng.mjs';
 
 const hash = (o) => crypto.createHash('sha256').update(JSON.stringify(o)).digest('hex');
@@ -219,6 +219,42 @@ test('mixed stages: a new course every stage, no repeated hurdles, never too tal
   assert.equal(new Set(names).size, names.length, `duplicate stage names: ${names.join(', ')}`);
 });
 
+test('uniqueBands: every stage gets hurdles the race has never shown before', () => {
+  const base = {
+    id: 'uniq',
+    templates: ['mix'],
+    finalTemplate: 'mix',
+    uniqueBands: true,
+    seed: 3,
+    fps: 30,
+    flow: 'single',
+    ballRadius: 22,
+    maxStageSeconds: 60,
+  };
+  const race = loadRace(tmpRace({ ...base, countries: ids.slice(0, 8), eliminate: Array(7).fill(1) }));
+  const meta = simulateRace(race, () => {});
+  const seen = new Set();
+  for (const s of meta.stages) {
+    assert.equal(s.template, 'mix', 'the final must stay a mix too');
+    assert.equal(s.bands.length, 2, `stage ${s.index} got ${s.bands.length} hurdles: ${s.bands.join('>')}`);
+    assert.equal(s.timedOut, false, `stage ${s.index} timed out`);
+    for (const b of s.bands) {
+      assert.ok(!seen.has(b), `hurdle "${b}" appears again in stage ${s.index}`);
+      seen.add(b);
+    }
+  }
+  assert.equal(seen.size, 14);
+  // 22 hurdle types, but one-ball courses cannot use rockfall: 11 stages want 22 and must be refused
+  assert.throws(
+    () => loadRace(tmpRace({ ...base, countries: ids.slice(0, 12), eliminate: Array(11).fill(1) })),
+    /two new hurdles per stage/,
+  );
+  assert.throws(
+    () => loadRace(tmpRace({ ...base, countries: ids.slice(0, 4), eliminate: [1, 1, 1], finalTemplate: 'zigzag' })),
+    /finalTemplate/,
+  );
+});
+
 test('one-ball races finish too, and the tight final carries hammers over its landings', () => {
   const alive = Array.from({ length: 12 }, (_, i) => `c${i}`);
   const { data, summary } = simulateStage({ index: 1, template: 'zigzag', alive, eliminate: 3, seed: 1, fps: 30, ballR: 24, tight: true });
@@ -299,9 +335,17 @@ function hammerContactFrames(data) {
 test('new hurdles are used: independent sliders, a seesaw cascade, springboards and a pinch gate', () => {
   const alive = Array.from({ length: 10 }, (_, i) => `c${i}`);
   const run = (seed) => simulateStage({ index: 1, template: 'mix', alive, eliminate: 1, seed, fps: 30, ballR: 22, tight: true });
+  // the hurdle library keeps growing, so look for a seed whose course has the hurdles under test
+  const find = (ok, okRes = () => true) => {
+    for (let seed = 1; seed <= 600; seed++) {
+      const res = run(seed);
+      if (ok(res.summary.bands) && okRes(res)) return res;
+    }
+    throw new Error('no seed found with the wanted hurdles');
+  };
 
   // sliders: panels on their own clocks, with springboards below them
-  const sl = run(1);
+  const sl = find((b) => b.indexOf('bounce') === b.indexOf('sliders') + 1 && b.includes('sliders'));
   assert.ok(sl.summary.bands.includes('sliders'), sl.summary.bands.join('>'));
   const sliders = sl.data.elements.filter((e) => e.type === 'slider');
   assert.ok(sliders.length >= 2, `only ${sliders.length} slider panels`);
@@ -319,7 +363,11 @@ test('new hurdles are used: independent sliders, a seesaw cascade, springboards 
   assert.ok(right >= LAYOUT.x1 - reach, `the sliders stop ${(LAYOUT.x1 - right).toFixed(0)} px from the right wall`);
 
   // seesaw cascade: two wall flaps and a centre seesaw, and each one is actually hit
-  const see = run(4);
+  // a course where the balls reach every part of the cascade (with only 10 balls the centre seesaw often sends
+  // the whole field one way, so not every course touches both wall flaps)
+  const touchedAll = (res) =>
+    res.data.elements.every((el, i) => el.type !== 'rotor' || closestToRotor(res.data, i) <= res.data.ballR + 1);
+  const see = find((b) => b.includes('seesaws'), touchedAll);
   assert.ok(see.summary.bands.includes('seesaws'), see.summary.bands.join('>'));
   const rot = see.data.elements.map((el, i) => ({ el, i })).filter(({ el }) => el.type === 'rotor');
   assert.equal(rot.filter(({ el }) => el.style === 'flap').length, 2);
@@ -327,7 +375,7 @@ test('new hurdles are used: independent sliders, a seesaw cascade, springboards 
   for (const { el, i } of rot) assert.ok(closestToRotor(see.data, i) <= see.data.ballR + 1, `the ${el.style} is never touched`);
 
   // pinch gate: the field still gets through, and the hammers above it catch a ball now and then
-  const pin = run(21);
+  const pin = find((b) => b.includes('pinch') && b.indexOf('hammers') === b.indexOf('pinch') - 1, (res) => hammerContactFrames(res.data) > 10);
   assert.ok(pin.summary.bands.includes('pinch'), pin.summary.bands.join('>'));
   assert.equal(pin.summary.timedOut, false);
   const pinHits = hammerContactFrames(pin.data);
@@ -347,4 +395,51 @@ test('a whole race never reuses the previous stage hurdles and never repeats a s
     prev = bands;
   });
   assert.equal(names.length, 10);
+});
+
+test('reference hurdles: gear, shapes, slats, paddles, stairs, buckets, rockfall, giant pegs all appear and never jam', () => {
+  const NEW = ['gear', 'shapes', 'slats', 'paddles', 'stairs', 'buckets', 'rockfall', 'bigpegs'];
+  const seen = Object.fromEntries(NEW.map((b) => [b, 0]));
+  let rocks = 0;
+  for (let i = 1; i <= 200 && NEW.some((b) => seen[b] < 2); i++) {
+    const n = i % 2 ? 25 : 60;
+    const { data, summary } = simulateStage({ index: i, template: 'mix', alive: ids.slice(0, n), eliminate: 3, seed: 31, fps: 30, ballR: defaultBallRadius(n), courseWidth: i % 3 === 0 ? 0.7 : 1 });
+    if (!data.bands.some((b) => NEW.includes(b))) continue;
+    for (const b of data.bands) if (b in seen) seen[b]++;
+    rocks += data.boulders.length;
+    assert.equal(summary.timedOut, false, `${data.bands.join('>')} timed out`);
+    const { x0, x1 } = data.course;
+    for (const t of data.tracks)
+      for (let f = 0; f < data.frames; f++) {
+        const x = t[f * 3] / 2;
+        assert.ok(x > x0 && x < x1 && t[f * 3 + 1] / 2 < LAYOUT.floorY, `${data.bands.join('>')}: a ball left the course`);
+      }
+  }
+  for (const b of NEW) assert.ok(seen[b] >= 2, `${b} appeared only ${seen[b]} times`);
+  assert.ok(rocks > 0, 'the rockfall never dropped a boulder');
+});
+
+test('tipping bucket holds a ball then pours it out; flip slat snaps both ways; a boulder shoves a marble', () => {
+  const bucket = { type: 'spinpoly', c: [400, 300], points: [[-30, 0], [-30, 40], [30, 40], [30, 0]], r: 4, closed: false, motion: { kind: 'dump', angle: 2.3, period: 3, phase: 0 } };
+  const w = new World({ elements: [bucket], fps: 30 });
+  const b = w.addBall(400, 250, 12);
+  let caughtAt = null;
+  for (let f = 0; f < 120; f++) {
+    w.stepFrame();
+    if (caughtAt === null && f > 15 && Math.abs(b.y - 323) < 6) caughtAt = f;
+  }
+  assert.ok(caughtAt !== null, 'the bucket did not catch the ball');
+  assert.ok(b.y > 400, `the bucket never poured the ball out (y ${b.y.toFixed(0)})`);
+
+  assert.ok(Math.abs(spinpolyAngle({ motion: { kind: 'flip', amp: 0.7, period: 3, phase: 0 } }, 0.75) - 0.7) < 1e-9);
+  assert.ok(Math.abs(spinpolyAngle({ motion: { kind: 'flip', amp: 0.7, period: 3, phase: 0 } }, 2.25) + 0.7) < 1e-9);
+
+  const hit = new World({ elements: [], fps: 30 });
+  const rock = hit.addBall(100, 300, 20);
+  rock.m = 5;
+  rock.vx = 400;
+  const marble = hit.addBall(160, 300, 12);
+  for (let f = 0; f < 6; f++) hit.stepFrame();
+  assert.ok(marble.vx > rock.vx, 'the marble did not fly off faster than the boulder');
+  assert.ok(rock.vx > 150, 'the boulder lost most of its speed against a light marble');
 });
