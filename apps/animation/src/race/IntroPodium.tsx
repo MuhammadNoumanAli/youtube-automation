@@ -27,12 +27,15 @@ export const IntroView: React.FC<{ meta: RaceMeta }> = ({ meta }) => {
   const sfx = meta.sfx?.files ?? {};
   const offX = area.x + (area.w - g.cols * g.s) / 2;
   const offY = area.y + (area.h - g.rows * g.s) / 2;
+  // long titles shrink instead of running off the sides (uppercase bold averages ~0.6 em per glyph)
+  const title = meta.title.toUpperCase();
+  const titleSize = Math.min(84, Math.floor(1780 / Math.max(1, title.length * 0.6)));
   return (
     <AbsoluteFill style={{ background: BG }}>
       <svg width={1920} height={1080} viewBox="0 0 1920 1080">
         <g opacity={titleO}>
-          <text x={960} y={130} textAnchor="middle" fontFamily={FONT} fontWeight={900} fontSize={84} fill="#ffd23f">
-            {meta.title.toUpperCase()}
+          <text x={960} y={130} textAnchor="middle" fontFamily={FONT} fontWeight={900} fontSize={titleSize} fill="#ffd23f">
+            {title}
           </text>
           <text x={960} y={196} textAnchor="middle" fontFamily={FONT} fontWeight={700} fontSize={38} fill="#fff">
             {n} countries · {meta.stageCount} stages · only one wins
