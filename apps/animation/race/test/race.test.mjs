@@ -244,7 +244,8 @@ test('uniqueBands: every stage gets hurdles the race has never shown before', ()
     }
   }
   assert.equal(seen.size, 14);
-  // 22 hurdle types, but one-ball courses cannot use rockfall: 11 stages want 22 and must be refused
+  // 23 hurdle types, but one-ball unique races cannot use rockfall or the special chutes band:
+  // 21 are available, so 11 stages (22 hurdles) must be refused
   assert.throws(
     () => loadRace(tmpRace({ ...base, countries: ids.slice(0, 12), eliminate: Array(11).fill(1) })),
     /two new hurdles per stage/,
@@ -418,6 +419,28 @@ test('reference hurdles: gear, shapes, slats, paddles, stairs, buckets, rockfall
   for (const b of NEW) assert.ok(seen[b] >= 2, `${b} appeared only ${seen[b]} times`);
   assert.ok(rocks > 0, 'the rockfall never dropped a boulder');
 });
+
+test('serpentine chutes: both mirror layouts ride the pipes and never jam', () => {
+  // seed 36 puts the hopper right of centre (the chutes first run right-to-left), seed 107 left of centre
+  const cases = [
+    { seed: 36, index: 1 },
+    { seed: 107, index: 1 },
+  ];
+  for (const c of cases) {
+    const { data, summary } = simulateStage({ index: c.index, template: 'mix', alive: ids.slice(0, 11), eliminate: 2, seed: c.seed, fps: 30, ballR: 22, maxSeconds: 60, tight: true });
+    assert.ok(data.bands.includes('chutes'), `seed ${c.seed} stage ${c.index} lost its chutes band`);
+    assert.equal(summary.timedOut, false, `seed ${c.seed}: ${data.bands.join('>')} timed out`);
+    assert.ok(summary.nudges <= 20, `seed ${c.seed}: ${summary.nudges} anti-jam nudges (the pipes should flow)`);
+    const { x0, x1 } = data.course;
+    for (const t of data.tracks)
+      for (let f = 0; f < data.frames; f++)
+        assert.ok(t[f * 3] / 2 > x0 && t[f * 3] / 2 < x1 && t[f * 3 + 1] / 2 < LAYOUT.floorY, `seed ${c.seed}: a ball left the course`);
+    // the exit stream must feed the rest of the course, not drop straight down a side gap to the finish
+    const lowest = Math.max(...data.tracks.map((t) => t[data.decisionFrame * 3 + 1] / 2));
+    assert.ok(lowest > 800, `seed ${c.seed}: nobody made it past the chutes (lowest ${lowest.toFixed(0)})`);
+  }
+});
+
 
 test('tipping bucket holds a ball then pours it out; flip slat snaps both ways; a boulder shoves a marble', () => {
   const bucket = { type: 'spinpoly', c: [400, 300], points: [[-30, 0], [-30, 40], [30, 40], [30, 0]], r: 4, closed: false, motion: { kind: 'dump', angle: 2.3, period: 3, phase: 0 } };

@@ -48,6 +48,7 @@ export const BAND_NAMES = {
   buckets: 'Tipping Buckets',
   rockfall: 'Rockfall',
   bigpegs: 'Giant Pegs',
+  chutes: 'Serpentine Chutes',
 };
 export const BANDS = Object.keys(BAND_NAMES);
 
@@ -614,6 +615,135 @@ function bigpegs(rng, { r, twists, y0 }) {
   return { elements: els, h: rowSp + 2 * R + 16, exit: full };
 }
 
+// ------------------------------------------------------------------ serpentine chutes
+
+/** Points along a straight line, every `step` px (both ends included). */
+function linePoints(a, b, step = 60) {
+  const n = Math.max(1, Math.round(Math.hypot(b[0] - a[0], b[1] - a[1]) / step));
+  const out = [];
+  for (let i = 0; i <= n; i++) out.push([a[0] + ((b[0] - a[0]) * i) / n, a[1] + ((b[1] - a[1]) * i) / n]);
+  return out;
+}
+
+/** Points along a quadratic Bezier from p0 (control p1) to p2. */
+function quadPoints(p0, p1, p2, n = 14) {
+  const out = [];
+  for (let i = 0; i <= n; i++) {
+    const t = i / n;
+    const u = 1 - t;
+    out.push([u * u * p0[0] + 2 * u * t * p1[0] + t * t * p2[0], u * u * p0[1] + 2 * u * t * p1[1] + t * t * p2[1]]);
+  }
+  return out;
+}
+
+/** One normal per path point. Oriented so that at the (horizontal) start it points down the screen. */
+function pathNormals(pts, dir) {
+  return pts.map((_, i) => {
+    const a = pts[Math.max(0, i - 1)];
+    const b = pts[Math.min(pts.length - 1, i + 1)];
+    const tx = b[0] - a[0];
+    const ty = b[1] - a[1];
+    const l = Math.hypot(tx, ty) || 1;
+    return [(dir >= 0 ? -ty : ty) / l, (dir >= 0 ? tx : -tx) / l];
+  });
+}
+
+/** Drop points that sit on a straight run, so a long band is a few long capsules instead of dozens of short ones. */
+function simplify(pts) {
+  if (pts.length < 3) return pts;
+  const out = [pts[0]];
+  for (let i = 1; i < pts.length - 1; i++) {
+    const a = out[out.length - 1];
+    const b = pts[i];
+    const c = pts[i + 1];
+    const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    if (Math.abs(cross) / (Math.hypot(c[0] - a[0], c[1] - a[1]) || 1) > 1.2) out.push(b);
+  }
+  out.push(pts[pts.length - 1]);
+  return out;
+}
+
+/** Capsules along a polyline (round caps make the chain read as one thick band). */
+function polyWalls(pts, r) {
+  const out = [];
+  for (let i = 0; i < pts.length - 1; i++) out.push(wall(pts[i][0], pts[i][1], pts[i + 1][0], pts[i + 1][1], r));
+  return out;
+}
+
+/**
+ * Serpentine chutes, in the style of the reference marble-race app: two stacked S-shaped bands with a one-ball
+ * bore. Marbles land in an open pocket, squeeze under the ceiling lip into the pipe, roll down the band, round
+ * the bend and drop onto the next chute. The queue that forms at every mouth is the drama: exactly one marble
+ * fits through at a time, so the field strings out and gaps open and close in front of the viewers.
+ * It is a one-ball hurdle: broad or one-ball races with a big field would jam the pipe, so composeMix only
+ * offers it to small tight races.
+ */
+function chutes(rng, { r, y0, entry }) {
+  const rw = Math.max(8, Math.round(0.45 * r)); // visible half-thickness of the band
+  const bore = 2 * r + 10; // clear height inside the pipe: one ball plus a little slack
+  const C = bore + 2 * rw; // floor wall centre to ceiling wall centre
+  const Rb = C + 22; // bend radius; more than C, so the inner curve never cusps
+  const slope = rng.range(0.085, 0.105); // ~5-6 degrees: quick enough not to stall, slow enough to queue
+  // the bend carries the ceiling past the floor, so the whole band must sit this far inside the frame walls
+  const wallX = C + rw + Math.max(2.2 * r, 40);
+  const exitDrop = Math.round(0.8 * r);
+  // drop from one chute's floor to the next: the upper floor's end lip (2 x rw thick) hangs over the lower
+  // floor, so a ball rolling on must fit through the slot between them. 2r+10 would leave only ~40 px for a
+  // 44 px ball and a queued pair would lock solid, so leave a ball plus a good margin of daylight.
+  const gapY = 2 * r + 26;
+  const els = [];
+
+  /**
+   * One chute: floor chain from (sx, yStart), an open pocket up to `ceilFrom`, then the ceiling to the bend.
+   * `inset` pulls the turn-in away from the frame wall; `wallStart` marks a floor that begins at the frame wall
+   * itself (no pocket, so no backstop to close).
+   */
+  const level = (sx, dir, ceilFrom, yStart, { inset = 0, wallStart = false } = {}) => {
+    const bx = dir > 0 ? X1 - wallX - inset : X0 + wallX + inset; // where the chute turns down
+    const bendX = bx - dir * Rb;
+    const drop = Math.abs(bendX - sx) * slope;
+    const floor = [
+      ...linePoints([sx, yStart], [bendX, yStart + drop], 55),
+      ...quadPoints([bendX, yStart + drop], [bx, yStart + drop], [bx, yStart + drop + Rb], 14).slice(1),
+      ...linePoints([bx, yStart + drop + Rb], [bx, yStart + drop + Rb + exitDrop], 18).slice(1),
+    ];
+    const nrm = pathNormals(floor, dir);
+    const ceil = [];
+    for (let i = 0; i < floor.length; i++) {
+      const [x, y] = floor[i];
+      if (dir * (x - ceilFrom) < 0) continue; // still in the open pocket: no ceiling over the queue
+      ceil.push([x - nrm[i][0] * C, y - nrm[i][1] * C]);
+    }
+    els.push(...polyWalls(simplify(floor), rw));
+    if (ceil.length > 1) els.push(...polyWalls(simplify(ceil), rw));
+    // the pocket's back end is closed, so a queue pressing forward can never spill off the band
+    if (!wallStart) {
+      const stopX = sx + (dir > 0 ? -rw : rw);
+      els.push(wall(stopX, yStart, stopX, yStart - Math.round(1.5 * C), rw));
+    }
+    return { exitX: bx, exitY: yStart + drop + Rb + exitDrop };
+  };
+
+  // first chute: pocket under the hopper, running towards the wider side of the course
+  const dir0 = (entry.x0 + entry.x1) / 2 < (X0 + X1) / 2 ? 1 : -1;
+  const clampX = (x) => Math.max(X0 + 2 * r, Math.min(X1 - 2 * r, x));
+  const sx0 = clampX(dir0 > 0 ? entry.x0 - 3 * r : entry.x1 + 3 * r);
+  const ceil0 = dir0 > 0 ? entry.x1 + 2 * r : entry.x0 - 2 * r;
+  const first = level(sx0, dir0, ceil0, y0);
+
+  // second chute below it, running back across the course. Its floor begins at the frame wall, under the first
+  // chute's mouth, so every marble lands on it (a backstop there would rise into the mouth and jam it shut).
+  // Its exit is pulled in from the wall: the gap beside the band below would otherwise drop the whole stream
+  // straight past that band towards the finish line.
+  const dir1 = -dir0;
+  const sx1 = dir1 > 0 ? X0 + rw : X1 - rw;
+  const ceil1 = sx1 + dir1 * Math.max(3.6 * r, 150);
+  const y1 = first.exitY + gapY;
+  const second = level(sx1, dir1, ceil1, y1, { inset: Math.round(Math.max(3.2 * r, 70)), wallStart: true });
+
+  return { elements: els, h: second.exitY - y0, exit: { x0: second.exitX - bore / 2, x1: second.exitX + bore / 2 } };
+}
+
 const BUILD = {
   pegs,
   bumpers,
@@ -637,6 +767,7 @@ const BUILD = {
   buckets,
   rockfall,
   bigpegs,
+  chutes,
 };
 
 const SUFFIXES = ['Gauntlet', 'Mayhem', 'Run', 'Chaos', 'Express', 'Alley', 'Showdown', 'Circuit', 'Blitz', 'Frenzy', 'Squeeze', 'Sprint'];
@@ -659,7 +790,10 @@ export function composeMix(rng, { r, count, twists, entry, yStart = 250, yEnd = 
       (b !== 'trapdoors' || twists.shortcuts) &&
       (b !== 'bounce' || twists.pads) &&
       // boulders need room: not in one-ball (tight) courses
-      (b !== 'rockfall' || !tight),
+      (b !== 'rockfall' || !tight) &&
+      // a one-ball pipe only flows with a small field; and unique mode needs every stage to pair two
+      // hurdles, which a band this tall cannot guarantee
+      (b !== 'chutes' || (tight && count <= 30 && !unique)),
   );
   // free space between rows: one ball high in tight races, so a crowd has to trickle through
   const gapY = tight ? Math.max(2.3 * r + 12, 30) : Math.max(2.6 * r + 10, 36);
