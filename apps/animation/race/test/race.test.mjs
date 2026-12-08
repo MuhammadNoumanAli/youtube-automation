@@ -375,9 +375,24 @@ test('new hurdles are used: independent sliders, a seesaw cascade, springboards 
   assert.equal(rot.filter(({ el }) => el.style === 'seesaw').length, 1);
   for (const { el, i } of rot) assert.ok(closestToRotor(see.data, i) <= see.data.ballR + 1, `the ${el.style} is never touched`);
 
-  // pinch gate: the field still gets through, and the hammers above it catch a ball now and then
-  const pin = find((b) => b.includes('pinch') && b.indexOf('hammers') === b.indexOf('pinch') - 1, (res) => hammerContactFrames(res.data) > 10);
-  assert.ok(pin.summary.bands.includes('pinch'), pin.summary.bands.join('>'));
+  // pinch gate: the field still gets through, and the hammers above it catch a ball now and then. That course is
+  // rare, so look for it by building lines only, then simulate just the few seeds that stack hammers over pinch.
+  const pinchSeeds = [];
+  for (let seed = 1; seed <= 8000 && pinchSeeds.length < 15; seed++) {
+    const b = buildStage({ template: 'mix', rng: makeRng(`${seed}:stage:1`), ballR: 22, count: 10, tight: true }).bands;
+    const at = b.indexOf('pinch');
+    if (at > 0 && b[at - 1] === 'hammers') pinchSeeds.push(seed);
+  }
+  assert.ok(pinchSeeds.length, 'no course puts the hammers directly above the pinch gate');
+  let pin = null;
+  for (const seed of pinchSeeds) {
+    const res = run(seed);
+    if (hammerContactFrames(res.data) > 10) {
+      pin = res;
+      break;
+    }
+  }
+  assert.ok(pin, `the hammers above the pinch gate never touch a ball (seeds ${pinchSeeds.join(', ')})`);
   assert.equal(pin.summary.timedOut, false);
   const pinHits = hammerContactFrames(pin.data);
   assert.ok(pinHits > 10, `the hammers above the pinch gate touch a ball in only ${pinHits} frames`);
@@ -420,15 +435,16 @@ test('reference hurdles: gear, shapes, slats, paddles, stairs, buckets, rockfall
   assert.ok(rocks > 0, 'the rockfall never dropped a boulder');
 });
 
-test('serpentine chutes: both mirror layouts ride the pipes and never jam', () => {
-  // seed 36 puts the hopper right of centre (the chutes first run right-to-left), seed 107 left of centre
+test('serpentine chutes: all three lengths ride the pipes and never jam', () => {
+  // one deterministic stage per length: the wide S, the single slide and the three-level tower that fills a stage
   const cases = [
-    { seed: 36, index: 1 },
-    { seed: 107, index: 1 },
+    { seed: 28, type: 'chutes' },
+    { seed: 9, type: 'chutes1' },
+    { seed: 5, type: 'chutes3' },
   ];
   for (const c of cases) {
-    const { data, summary } = simulateStage({ index: c.index, template: 'mix', alive: ids.slice(0, 11), eliminate: 2, seed: c.seed, fps: 30, ballR: 22, maxSeconds: 60, tight: true });
-    assert.ok(data.bands.includes('chutes'), `seed ${c.seed} stage ${c.index} lost its chutes band`);
+    const { data, summary } = simulateStage({ index: 1, template: 'mix', alive: ids.slice(0, 11), eliminate: 2, seed: c.seed, fps: 30, ballR: 22, maxSeconds: 60, tight: true });
+    assert.ok(data.bands.includes(c.type), `seed ${c.seed} lost its ${c.type} band (${data.bands.join('>')})`);
     assert.equal(summary.timedOut, false, `seed ${c.seed}: ${data.bands.join('>')} timed out`);
     assert.ok(summary.nudges <= 20, `seed ${c.seed}: ${summary.nudges} anti-jam nudges (the pipes should flow)`);
     const { x0, x1 } = data.course;

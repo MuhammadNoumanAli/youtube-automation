@@ -4,7 +4,7 @@
  */
 
 export type RaceElement =
-  | { type: 'wall'; a: [number, number]; b: [number, number]; r: number }
+  | { type: 'wall'; a: [number, number]; b: [number, number]; r: number; tint?: string }
   | { type: 'peg'; style?: 'big'; c: [number, number]; r: number }
   | { type: 'poly'; style?: 'shape'; points: [number, number][]; r: number; closed?: boolean }
   | {

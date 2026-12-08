@@ -423,8 +423,9 @@ export function loadRace(raceFile, overrides = {}) {
         (b !== 'trapdoors' || twists.shortcuts) &&
         (b !== 'bounce' || twists.pads) &&
         (b !== 'rockfall' || flow !== 'single') &&
-        // the chutes band is left out of unique mode: it is tall, and every unique stage must fit exactly two hurdles
-        b !== 'chutes',
+        // the chute family is left out of unique mode: the bands are tall, and every unique stage must fit
+        // exactly two hurdles
+        !['chutes', 'chutes1', 'chutes3'].includes(b),
     ).length;
     if (stages * 2 > allowed)
       throw new Error(`uniqueBands needs two new hurdles per stage: ${stages} stages need ${stages * 2}, only ${allowed} are available`);

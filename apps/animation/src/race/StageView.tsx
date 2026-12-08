@@ -412,7 +412,7 @@ const Element: React.FC<{ el: RaceElement; kin: number | undefined; wall: string
       );
     }
     case 'wall':
-      return capsule(el.a[0], el.a[1], el.b[0], el.b[1], el.r, wall);
+      return capsule(el.a[0], el.a[1], el.b[0], el.b[1], el.r, el.tint ?? wall);
     case 'peg':
       return (
         <g>

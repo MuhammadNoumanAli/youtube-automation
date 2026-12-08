@@ -92,7 +92,7 @@ finish pops, winner ding, elimination sound, podium sparkle (all original, from 
 Stage types, all randomised from the seed:
 
 - **`mix` – mixed hurdles (a new course every stage)**: 3–5 rows of obstacles stacked between the hopper and the
-  finish, picked from 23 hurdles (`race/bands.mjs`). A hurdle never appears twice in one stage, and the next stage
+  finish, picked from 25 hurdles (`race/bands.mjs`). A hurdle never appears twice in one stage, and the next stage
   skips every hurdle the previous stage used, so the course in front of the viewers is always new. With all types
   allowed, about 85% of stages are mixed. With `uniqueBands`, each stage is two rows and the race as a whole never
   repeats a hurdle.
@@ -124,11 +124,14 @@ Stage types, all randomised from the seed:
   - **Rockfall**: heavy grey boulders (5x a marble's mass) drop onto a ramp and roll down through the field,
     shoving marbles back; they disappear when they leave the ramp so they never block a later hurdle
   - **Giant pegs**: rows of big round posts, some of them bumpers
-  - **Serpentine chutes**: two stacked S-band pipes with an open catch pocket at each mouth, so the crowd has to
-    queue while exactly one marble rolls through at a time; the stream then drops onto the next chute, and the last
-    exit is pulled in from the wall so it lands on the hurdle below instead of the side gap. Offered only to
-    one-ball races with 30 balls or fewer (a big field would jam the pipe), and kept out of `uniqueBands` (for
-    one-ball races that leaves 21 usable types, still 10 stages)
+  - **Serpentine chutes** (steel grey): S-band pipes with an open catch pocket at the mouth, so the crowd has to
+    queue while exactly one marble rolls through at a time; the stream then drops onto the next level. Three
+    lengths: **Serpentine Slide** (one band), **Serpentine Chutes** (two stacked bands) and **Endless Serpentine**
+    (a compact three-level tower that fills a whole stage on its own — wall-to-wall levels would flatten it to a
+    crawl). A first chute sits an apron below the hopper gate, and a mouth that lands against a frame wall is
+    closed by the wall itself, so no ball can wedge under the gate or perch on a lip. Offered only to one-ball
+    races with 30 balls or fewer (a big field would jam the pipe), and kept out of `uniqueBands` (for one-ball
+    races that leaves 21 usable types, still 10 stages)
   With more than 80 balls, a narrow exit (gear, funnel) is never followed by a single ramp, so big fields don't queue.
 - Classic courses: `zigzag` (switchback ramps), `plinko` (peg board + run-out ramp), `funnels` (three bottlenecks),
   `gates` (ramps with timed red/green gates), `spinners` (rotating bars + run-out ramp). Each template has ten names.
