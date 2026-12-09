@@ -97,6 +97,7 @@
       <div class="hint" style="margin:8px 0 4px">Course flow <span style="opacity:.75">(one-ball passages turn the drops and necks into single-file queues; best for 24 or fewer countries)</span></div>
       <div class="checks">
         <label><input type="checkbox" id="flow-single" checked /> One-ball passages <span class="hint" style="display:inline">(narrow chutes, tight necks, hammers over the final's ramps)</span></label>
+        <label><input type="checkbox" id="voice-over" /> Voice-over narration <span class="hint" style="display:inline">(local Kokoro voice: intro, halfway, final 8/4/2, winner reveal and outro; adds a narrated copy, and new races hold the intro/podium longer so every line fits)</span></label>
       </div>
       <hr class="sep" />
       <div class="hint" style="margin-bottom:4px">Twists (comebacks are possible, the race stays fair: everything comes from the seed)</div>
@@ -184,6 +185,7 @@ function settings() {
     count: selected.size, mode, value: $(`v-${mode}`).value,
     templates: [...document.querySelectorAll('#templates input:checked')].map((i) => i.value),
     flow: $('flow-single').checked ? 'single' : 'wide',
+    narrate: $('voice-over').checked,
   };
 }
 async function updatePlan() {
@@ -230,9 +232,15 @@ async function poll() {
     $('goBtn').disabled = $('simBtn').disabled = j.status === 'running';
     $('jobTitle').textContent = j.race?.meta?.title ? `${j.race.meta.title} · ${j.raceId}` : j.raceId;
     const pr = j.progress;
-    const pct = pr ? (pr.phase === 'simulate' ? 10 * pr.done / pr.total : 10 + 90 * pr.done / pr.total) : 0;
+    const pct = pr ? (pr.phase === 'simulate' ? 10 * pr.done / pr.total : pr.phase === 'narrate' ? 100 : 10 + 90 * pr.done / pr.total) : 0;
     $('jobBar').style.width = `${j.status === 'done' ? 100 : pct}%`;
-    let t = pr ? (pr.phase === 'simulate' ? `Simulating stage ${pr.done} of ${pr.total}` : `Rendering part ${Math.min(pr.done + 1, pr.total)} of ${pr.total}`) : 'Starting…';
+    let t = pr
+      ? pr.phase === 'simulate'
+        ? `Simulating stage ${pr.done} of ${pr.total}`
+        : pr.phase === 'narrate'
+          ? 'Adding voice-over narration…'
+          : `Rendering part ${Math.min(pr.done + 1, pr.total)} of ${pr.total}`
+      : 'Starting…';
     if (j.status === 'running' && j.eta && pr?.phase === 'render') t += ` · about ${j.eta} left`;
     if (j.status !== 'running') t = { done: 'Finished.', failed: 'Something went wrong: see the log.', stopped: 'Stopped. Use "Render / resume" below to continue.' }[j.status] || '';
     $('jobText').textContent = t;
@@ -252,7 +260,7 @@ async function poll() {
 }
 async function renderRace(id) {
   $('err').textContent = '';
-  try { await api('/api/render', { raceId: id, concurrency: $('conc').value }); poll(); } catch (e) { $('err').textContent = e.message; }
+  try { await api('/api/render', { raceId: id, concurrency: $('conc').value, narrate: $('voice-over').checked }); poll(); } catch (e) { $('err').textContent = e.message; }
 }
 async function loadRaces() {
   const list = await api('/api/races').catch(() => []);

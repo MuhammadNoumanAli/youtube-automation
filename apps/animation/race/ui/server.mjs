@@ -133,6 +133,7 @@ function log(line) {
     fs.writeFileSync(path.join(racesDir, job.raceId, 'video.json'), JSON.stringify({ path: job.video, at: new Date().toISOString() }));
   }
   if ((m = line.match(/\[race\] winner: ([a-z0-9_-]+)/))) job.winner = m[1];
+  if (/\[narrate\] (voice:|opening|start|middle|final|winner|ending)/.test(line)) job.progress = { phase: 'narrate', done: 1, total: 1 };
 }
 
 function runStep(argv) {
@@ -160,7 +161,7 @@ function runStep(argv) {
   });
 }
 
-async function startJob({ raceId, simulate, render, concurrency }) {
+async function startJob({ raceId, simulate, render, narrate, concurrency }) {
   const dir = path.join(racesDir, raceId);
   job = { id: crypto.randomUUID(), raceId, status: 'running', log: [], progress: null, eta: null, video: null, winner: null, startedAt: Date.now(), child: null };
   try {
@@ -181,6 +182,22 @@ async function startJob({ raceId, simulate, render, concurrency }) {
         log(`Browser crashed. Resuming automatically in 10 s (finished parts are kept), attempt ${run + 1} of 3...`);
         await new Promise((r) => setTimeout(r, 10_000));
         if (job.status !== 'running') break;
+      }
+    }
+    // Voice-over runs as a final step on the joined video. A failure leaves the normal race video untouched.
+    if (narrate && render && job.status === 'running' && job.video) {
+      log('Adding voice-over narration (local Kokoro voice)...');
+      const code = await runStep([path.join(moduleRoot, 'scripts', 'narrate-race.mjs'), '--race-dir', dir]);
+      if (code !== 0) {
+        log('Voice-over failed. The race video is ready without narration; run scripts/narrate-race.mjs later to try again.');
+      } else {
+        try {
+          const n = JSON.parse(fs.readFileSync(path.join(dir, 'narrated.json'), 'utf8'));
+          if (n.video && fs.existsSync(n.video)) {
+            job.video = n.video;
+            fs.writeFileSync(path.join(dir, 'video.json'), JSON.stringify({ path: n.video, at: new Date().toISOString() }));
+          }
+        } catch {}
       }
     }
     if (job.status === 'running') job.status = 'done';
@@ -299,6 +316,9 @@ const server = http.createServer(async (req, res) => {
         flow: b.flow === 'single' && picked.length <= 24 ? 'single' : undefined,
         seed: b.seed === '' || b.seed === undefined ? Math.floor(Math.random() * 1e6) : Number.isNaN(Number(b.seed)) ? String(b.seed) : Number(b.seed),
         fps: 30,
+        // a narrated race holds the intro card and podium longer, so the opening and the winner/outro lines fit
+        introSeconds: b.narrate ? 14 : undefined,
+        podiumSeconds: b.narrate ? 18 : undefined,
       };
       const dir = path.join(racesDir, raceId);
       fs.mkdirSync(dir, { recursive: true });
@@ -309,7 +329,13 @@ const server = http.createServer(async (req, res) => {
       } catch (e) {
         return json(res, 400, { error: e.message });
       }
-      startJob({ raceId, simulate: true, render: !b.simulateOnly, concurrency: Math.max(1, Math.min(32, parseInt(b.concurrency, 10) || 2)) });
+      startJob({
+        raceId,
+        simulate: true,
+        render: !b.simulateOnly,
+        narrate: Boolean(b.narrate) && !b.simulateOnly,
+        concurrency: Math.max(1, Math.min(32, parseInt(b.concurrency, 10) || 2)),
+      });
       return json(res, 200, { raceId });
     }
     if (req.method === 'POST' && p === '/api/render') {
@@ -317,7 +343,13 @@ const server = http.createServer(async (req, res) => {
       const b = await readBody(req);
       if (!validId(b.raceId)) return json(res, 400, { error: 'unknown race' });
       const simulated = fs.existsSync(path.join(racesDir, b.raceId, 'replay', 'race.json'));
-      startJob({ raceId: b.raceId, simulate: !simulated, render: true, concurrency: Math.max(1, Math.min(32, parseInt(b.concurrency, 10) || 2)) });
+      startJob({
+        raceId: b.raceId,
+        simulate: !simulated,
+        render: true,
+        narrate: Boolean(b.narrate),
+        concurrency: Math.max(1, Math.min(32, parseInt(b.concurrency, 10) || 2)),
+      });
       return json(res, 200, { raceId: b.raceId });
     }
     if (req.method === 'GET' && p.startsWith('/video/')) {

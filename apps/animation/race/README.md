@@ -21,7 +21,8 @@ Your browser opens **Marble Race Maker** (http://127.0.0.1:4600, only on this PC
    The plan box shows the stages, the expected video length and roughly how long rendering takes.
 3. Stage types, twists, seed, render speed (workers = CPU cores used; more is faster). **Mixed hurdles** is checked
    by default, so every stage is a fresh 3–5 hurdle course; tick a classic type as well for the odd single-theme
-   stage (ramps, pegs, funnels, gates, spinners).
+   stage (ramps, pegs, funnels, gates, spinners). Tick **Voice-over narration** for the trailer-style commentary
+   (see below); the finished video is then the narrated copy, with a longer intro card and podium so every line fits.
 4. **Preview results only** simulates in seconds and shows the winner, top 10 and video length; if you like it,
    click **Looks good: render this video**. Or click **Create video** to do both.
 5. Progress, time left, log, and the finished video right in the page. **Stop** any time; **Render / resume** under
@@ -40,6 +41,7 @@ powershell -ExecutionPolicy Bypass -File scripts\race.ps1                       
 powershell -ExecutionPolicy Bypass -File scripts\race.ps1 -Race race\races\world-197.race.json -Concurrency 4
 powershell -ExecutionPolicy Bypass -File scripts\race.ps1 -Race race\races\long-58.race.json -SimulateOnly
 powershell -ExecutionPolicy Bypass -File scripts\race.ps1 -Only 2        # render only stage 2 as a preview
+powershell -ExecutionPolicy Bypass -File scripts\race.ps1 -Race race\races\world-58.race.json -Narrate
 ```
 
 Without PowerShell:
@@ -47,8 +49,9 @@ Without PowerShell:
 ```powershell
 node race/simulate.mjs --race race/races/test-10.race.json --out D:\YouTubeStudio\races\test-10 [--seed 7]
 node scripts/render-race.mjs --race-dir D:\YouTubeStudio\races\test-10 --out D:\YouTubeStudio\races\test-10.mp4 --concurrency 4
+node scripts/narrate-race.mjs --race-dir D:\YouTubeStudio\races\test-10     # voice-over copy of the finished video
 npx remotion studio src/race/index.ts --public-dir D:\YouTubeStudio\races\test-10\replay   # "RaceFull", "RaceFlags"
-node --test race/test/                                                                         # 17 tests, under a minute
+node --test race/test/                                                                         # 29 tests, under a minute
 ```
 
 ## How it works
@@ -68,6 +71,44 @@ zone, happy when through, sad when out), a stage title card, gold/silver/bronze 
 panel (qualified count, finish order, **danger zone** with the current last places), an ELIMINATED banner, a
 champion banner on the last stage, an intro with every competitor, and a podium with a crown. Sounds: gate whoosh,
 finish pops, winner ding, elimination sound, podium sparkle (all original, from `voice/sfx.mjs`).
+
+## Voice-over narration
+
+Every race can get a trailer-style commentary track from the **local Kokoro voice** — the same offline engine as
+`voice.ps1`, no network and no API keys. The real country count, stage count, halfway point, final-eight / four / two
+stages and the actual winner are filled in, following the familiar script:
+
+> opening → "the gates are open" → the competition getting tougher → only eight / four / two remain → winner reveal
+> → "did your favourite country win?"
+
+In the form, tick **Voice-over narration**. A new race is then created with `introSeconds: 14` and
+`podiumSeconds: 18`, so the opening line fits the intro card and the winner + outro fit the podium; the finished video
+shown in the page is the narrated copy. From the command line:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\race.ps1 -Race race\races\world-58.race.json -Narrate
+node scripts/narrate-race.mjs --race-dir D:\YouTubeStudio\races\test-10 [--video <mp4>] [--out <mp4>]
+```
+
+`narrate-race.mjs` reads `replay\race.json`, synthesises the lines through `voice/generate.mjs` (cached like every
+other voice line), schedules them on the segment timeline without overlaps, and mixes them over the race's own sound
+effects (kept at half volume). It writes:
+
+- `<races>\<race id>-narrated.mp4` — the source video is never modified; an existing output gets a timestamp
+- `<race dir>\narration\narration.wav` — the full voice track, including the outro if the video is shorter
+- `<race dir>\narration\narration.json` and `<video>.narration.md` — line timings, text, checks and credits
+- `<race dir>\narrated.json` — the narrated path the form shows when the job finishes
+
+The commentary is anchored to segment starts: the intro card, just after the first gate (the stage title card holds
+for about 1.6 s), halfway through the running stages, the stage that starts with eight / four / two countries left,
+the winner banner and an outro. A late line is pushed back rather than allowed to talk over the previous one. On an
+older video whose intro/podium are still 6 s / 10 s, the opening or outro is reported as too long and stays complete in
+`narration.wav`; render again with `"introSeconds": 14` and `"podiumSeconds": 18` (or use the form) for a clean finish.
+`--voice am_michael` is the default (`af_heart`, `am_puck`, etc. also work), plus `--speed`, `--gap`, `--force` and
+`--fake` (test tones, no models). If generation fails, the race video is left untouched.
+
+The model is Kokoro-82M (Apache-2.0, see `voice/catalog.mjs`); fallback voices and their credits are written into the
+narration report, so a licence attribution is never lost.
 
 ## Race file (`race/races/*.race.json`)
 
@@ -188,9 +229,11 @@ in Remotion Studio: composition **RaceFlags**. To fix a flag, edit its entry in 
 
 ```text
 race/rng.mjs, physics.mjs, stages.mjs, bands.mjs, simulate.mjs   simulator (plain Node)
+race/narration.mjs                                     where the voice-over lines go and what they say
 race/races/*.race.json                                 example races (test-10, world-58, long-58, world-197)
 race/ui/server.mjs, index.html, render-flags.mjs       the form (local web page)
-race/test/race.test.mjs                                tests
+race/test/race.test.mjs, narration.test.mjs            tests
 src/race/                                              Remotion renderer (entry: src/race/index.ts), country catalog
 scripts/render-race.mjs, race.ps1, race-ui.ps1         chunked render + join, Windows wrappers
+scripts/narrate-race.mjs                               TTS lines + narration track + narrated MP4
 ```

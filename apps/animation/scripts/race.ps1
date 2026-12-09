@@ -6,6 +6,7 @@
     ... race.ps1 -Race race\races\long-58.race.json -Seed 99 -Concurrency 4
     ... race.ps1 -Race race\races\test-10.race.json -Only 1          (render just stage 1 as a quick preview)
     ... race.ps1 -Race race\races\test-10.race.json -SimulateOnly    (results + video length, no rendering)
+    ... race.ps1 -Race race\races\world-58.race.json -Narrate        (adds the local voice-over after rendering)
 
   Steps: free space check -> npm cache and TEMP/TMP to the studio drive for this session only -> install into
   apps\animation only if node_modules is missing (npm ci --workspaces=false) -> verify the root package.json /
@@ -25,7 +26,8 @@ param(
   [string]$StudioRoot = $(if (Test-Path 'E:\') { 'E:\YouTubeStudio' } elseif (Test-Path 'D:\') { 'D:\YouTubeStudio' } else { Join-Path $env:USERPROFILE 'YouTubeStudio' }),
   [string]$Concurrency = "2",
   [string]$Only = "",
-  [switch]$SimulateOnly
+  [switch]$SimulateOnly,
+  [switch]$Narrate
 )
 $ErrorActionPreference = 'Stop'
 $ModuleDir = Split-Path -Parent $PSScriptRoot
@@ -47,6 +49,16 @@ $TmpDir = Join-Path $StudioRoot 'tmp'
 $NpmCache = Join-Path $StudioRoot 'cache\npm'
 $RemotionCache = Join-Path $StudioRoot 'cache\remotion'
 New-Item -ItemType Directory -Force -Path $RaceDir, $TmpDir, $NpmCache, $RemotionCache | Out-Null
+# -Narrate: hold the intro card and podium longer (unless the race file asks for its own lengths), so the voice-over
+# opening and winner/outro lines fit. The temporary race file keeps the same id, title and seed.
+$SimRaceFile = $RaceFile
+if ($Narrate) {
+  $raceJson = Get-Content -LiteralPath $RaceFile -Raw | ConvertFrom-Json
+  if (-not $raceJson.PSObject.Properties['introSeconds']) { $raceJson | Add-Member -NotePropertyName introSeconds -NotePropertyValue 14 }
+  if (-not $raceJson.PSObject.Properties['podiumSeconds']) { $raceJson | Add-Member -NotePropertyName podiumSeconds -NotePropertyValue 18 }
+  $SimRaceFile = Join-Path $RaceDir 'race.narrated.json'
+  $raceJson | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $SimRaceFile -Encoding UTF8
+}
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 Start-Transcript -Path (Join-Path $RacesDir "run-race-$RaceId-$stamp.log") | Out-Null
 
@@ -78,7 +90,7 @@ try {
   if ($before -ne $after) { Stop-Run "Root package.json or package-lock.json changed." }
 
   Section "SIMULATE $RaceId"
-  $simArgs = @('race\simulate.mjs', '--race', $RaceFile, '--out', $RaceDir)
+  $simArgs = @('race\simulate.mjs', '--race', $SimRaceFile, '--out', $RaceDir)
   if ($Seed) { $simArgs += @('--seed', $Seed) }
   node @simArgs
   if ($LASTEXITCODE -ne 0) { Stop-Run "simulation failed (exit $LASTEXITCODE)." }
@@ -89,6 +101,11 @@ try {
     if ($Only -ne '') { $renderArgs += @('--only', $Only) }
     node @renderArgs
     $exitCode = $LASTEXITCODE
+    if ($Narrate -and $exitCode -eq 0 -and $Only -eq '') {
+      Section "NARRATE $RaceId"
+      node scripts\narrate-race.mjs --race-dir $RaceDir
+      if ($LASTEXITCODE -ne 0) { $exitCode = $LASTEXITCODE }
+    }
   }
 } finally {
   Pop-Location
