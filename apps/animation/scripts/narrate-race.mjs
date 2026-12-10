@@ -182,9 +182,22 @@ console.log(`[narrate] narration track: ${wavFile} (${trackSeconds.toFixed(1)} s
 
 // ------------------------------------------------------------------ mix into the video
 
+// Kokoro lines come out quiet (peaks around -11 dBFS), so lift the narration track to about -1.5 dBFS peak.
+// Without this the voice sits at the same level as the race sound effects instead of on top of them.
+function peakDb(file) {
+  const env = { ...process.env };
+  if (ffmpeg.dir && process.platform === 'linux') env.LD_LIBRARY_PATH = `${ffmpeg.dir}:${env.LD_LIBRARY_PATH ?? ''}`;
+  const r = spawnSync(ffmpeg.bin, ['-hide_banner', '-i', file, '-af', 'volumedetect', '-f', 'null', '-'], { encoding: 'utf8', windowsHide: true, env });
+  const m = /max_volume:\s*(-?[\d.]+) dB/.exec(`${r.stderr ?? ''}\n${r.stdout ?? ''}`);
+  return m ? parseFloat(m[1]) : null;
+}
+const voicePeak = peakDb(wavFile);
+const voiceGain = voicePeak === null ? 8 : Math.max(0, Math.min(15, -1.5 - voicePeak));
+console.log(`[narrate] voice peak ${voicePeak === null ? 'unknown' : `${voicePeak.toFixed(1)} dB`} -> gain +${voiceGain.toFixed(1)} dB`);
+
 const mixFilter = baseAudio
-  ? '[0:a]volume=0.5[bed];[1:a]volume=1.0[narr];[bed][narr]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]'
-  : '[1:a]volume=1.0,alimiter=limit=0.95[a]';
+  ? `[0:a]volume=0.5[bed];[1:a]volume=${voiceGain.toFixed(1)}dB[narr];[bed][narr]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[a]`
+  : `[1:a]volume=${voiceGain.toFixed(1)}dB,alimiter=limit=0.95[a]`;
 const partial = out.replace(/\.mp4$/i, '.partial.mp4');
 const failOut = (msg) => {
   try {

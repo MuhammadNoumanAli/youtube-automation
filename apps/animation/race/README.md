@@ -92,7 +92,8 @@ node scripts/narrate-race.mjs --race-dir D:\YouTubeStudio\races\test-10 [--video
 
 `narrate-race.mjs` reads `replay\race.json`, synthesises the lines through `voice/generate.mjs` (cached like every
 other voice line), schedules them on the segment timeline without overlaps, and mixes them over the race's own sound
-effects (kept at half volume). It writes:
+effects (kept at half volume). The voice track is peak-normalised before mixing, because the Kokoro lines come out
+quiet (about -9 dBFS); it is lifted to roughly -1.5 dBFS so the commentary sits clearly above the effects. It writes:
 
 - `<races>\<race id>-narrated.mp4` — the source video is never modified; an existing output gets a timestamp
 - `<race dir>\narration\narration.wav` — the full voice track, including the outro if the video is shorter
