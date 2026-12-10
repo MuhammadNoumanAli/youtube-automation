@@ -93,7 +93,39 @@ export interface StageData {
 export type RaceSegmentInfo =
   | { kind: 'intro'; frames: number }
   | { kind: 'stage'; index: number; file: string; frames: number }
-  | { kind: 'podium'; frames: number };
+  | { kind: 'podium'; frames: number }
+  /** Tournament cards (gold table): data in `card.json` in the replay folder. */
+  | { kind: 'card'; file: string; frames: number };
+
+export interface TournamentRoundInfo {
+  kind: 'group' | 'semi' | 'final';
+  label: string;
+  shortLabel: string;
+  roundNo: number;
+  roundCount: number;
+  /** How many countries leave this round (1 for the final). */
+  advance: number;
+  tournament: string;
+  nextLabel: string | null;
+  field: number;
+}
+
+export interface CardRow {
+  id: string;
+  place?: number;
+  points?: number;
+  group?: string | null;
+  qualified?: boolean;
+  finalist?: boolean;
+}
+
+export interface RaceCard {
+  kind: 'standings';
+  title: string;
+  subtitle?: string;
+  columns: { title: string; rows: CardRow[] }[];
+  footer?: string;
+}
 
 export interface RaceStageSummary {
   index: number;
@@ -124,6 +156,9 @@ export interface RaceMeta {
   stages: RaceStageSummary[];
   standings: { place: number; id: string; out: number | null }[];
   winner: string;
+  /** Tournament races: a line under the title and the stage of the bracket this race belongs to. */
+  subtitle?: string;
+  round?: TournamentRoundInfo;
   sfx?: { dir: string; files: Record<string, string>; license: string };
 }
 

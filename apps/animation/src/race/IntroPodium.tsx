@@ -30,6 +30,8 @@ export const IntroView: React.FC<{ meta: RaceMeta }> = ({ meta }) => {
   // long titles shrink instead of running off the sides (uppercase bold averages ~0.6 em per glyph)
   const title = meta.title.toUpperCase();
   const titleSize = Math.min(84, Math.floor(1780 / Math.max(1, title.length * 0.6)));
+  const subtitle = meta.subtitle ?? `${n} countries · ${meta.stageCount} stages · only one wins`;
+  const subtitleSize = Math.min(38, Math.floor(1700 / Math.max(1, subtitle.length * 0.52)));
   return (
     <AbsoluteFill style={{ background: BG }}>
       <svg width={1920} height={1080} viewBox="0 0 1920 1080">
@@ -37,8 +39,8 @@ export const IntroView: React.FC<{ meta: RaceMeta }> = ({ meta }) => {
           <text x={960} y={130} textAnchor="middle" fontFamily={FONT} fontWeight={900} fontSize={titleSize} fill="#ffd23f">
             {title}
           </text>
-          <text x={960} y={196} textAnchor="middle" fontFamily={FONT} fontWeight={700} fontSize={38} fill="#fff">
-            {n} countries · {meta.stageCount} stages · only one wins
+          <text x={960} y={200} textAnchor="middle" fontFamily={FONT} fontWeight={700} fontSize={subtitleSize} fill="#fff">
+            {subtitle}
           </text>
         </g>
         {meta.competitors.map((id, i) => {
@@ -103,7 +105,19 @@ export const PodiumView: React.FC<{ meta: RaceMeta }> = ({ meta }) => {
   ];
   const floor = 860;
   const sfx = meta.sfx?.files ?? {};
-  const rest = meta.standings.slice(3, 10);
+  const round = meta.round;
+  const isFinal = !round || round.kind === 'final';
+  // Group and semi-final podiums are race podiums, not championships: they say who leaves the round, not who won
+  // the whole tournament.
+  const heading = isFinal ? `CHAMPION: ${character(meta.winner).name.toUpperCase()}` : `${round.shortLabel} WINNER: ${character(meta.winner).name.toUpperCase()}`;
+  const headingSize = Math.min(80, Math.floor(1760 / Math.max(1, heading.length * 0.56)));
+  const advancers = !isFinal ? meta.standings.slice(0, round.advance) : [];
+  const rest = isFinal ? meta.standings.slice(3, 10) : [];
+  const cta = !isFinal
+    ? `Top ${round.advance} advance to the ${round.nextLabel ?? 'next round'}!`
+    : round
+      ? 'Who should be champion next time? Tell us in the comments!'
+      : 'Who should win the next race? Tell us in the comments!';
   return (
     <AbsoluteFill style={{ background: BG }}>
       <svg width={1920} height={1080} viewBox="0 0 1920 1080">
@@ -115,8 +129,8 @@ export const PodiumView: React.FC<{ meta: RaceMeta }> = ({ meta }) => {
           const hue = Math.floor(random(`ch${i}`) * 360);
           return <rect key={i} x={x} y={y} width={10} height={16} fill={`hsl(${hue} 90% 60%)`} transform={`rotate(${frame * 6 + i * 20} ${x} ${y})`} opacity={0.85} />;
         })}
-        <text x={960} y={120} textAnchor="middle" fontFamily={FONT} fontWeight={900} fontSize={80} fill="#ffd23f">
-          CHAMPION: {character(meta.winner).name.toUpperCase()}
+        <text x={960} y={120} textAnchor="middle" fontFamily={FONT} fontWeight={900} fontSize={headingSize} fill="#ffd23f">
+          {heading}
         </text>
         {steps.map((st) => {
           const entry = top[st.place - 1];
@@ -149,8 +163,13 @@ export const PodiumView: React.FC<{ meta: RaceMeta }> = ({ meta }) => {
             {rest.map((s) => `${s.place}. ${character(s.id).name}`).join('   ')}
           </text>
         ) : null}
+        {advancers.length ? (
+          <text x={960} y={990} textAnchor="middle" fontFamily={FONT} fontWeight={600} fontSize={28} fill="#fff" opacity={0.85}>
+            ADVANCING: {advancers.map((s) => `${s.place}. ${character(s.id).name}`).join('   ')}
+          </text>
+        ) : null}
         <text x={960} y={1046} textAnchor="middle" fontFamily={FONT} fontWeight={700} fontSize={28} fill="#ffd23f">
-          Who should win the next race? Tell us in the comments!
+          {cta}
         </text>
       </svg>
       {sfx.sparkle ? (

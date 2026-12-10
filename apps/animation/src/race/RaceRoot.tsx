@@ -4,6 +4,7 @@ import { RACE_COUNTRIES } from './countries';
 import { FONT } from './data';
 import { RaceBall } from './RaceBall';
 import { loadMeta } from './data';
+import { CardView } from './CardView';
 import { IntroView, PodiumView } from './IntroPodium';
 import { StageView } from './StageView';
 import type { RaceMeta, RaceSegmentInfo } from './types';
@@ -22,7 +23,15 @@ import type { RaceMeta, RaceSegmentInfo } from './types';
 type Props = { segment: number; meta: RaceMeta | null };
 
 const Segment: React.FC<{ meta: RaceMeta; seg: RaceSegmentInfo }> = ({ meta, seg }) =>
-  seg.kind === 'intro' ? <IntroView meta={meta} /> : seg.kind === 'podium' ? <PodiumView meta={meta} /> : <StageView meta={meta} file={seg.file} />;
+  seg.kind === 'intro' ? (
+    <IntroView meta={meta} />
+  ) : seg.kind === 'podium' ? (
+    <PodiumView meta={meta} />
+  ) : seg.kind === 'card' ? (
+    <CardView meta={meta} />
+  ) : (
+    <StageView meta={meta} file={seg.file} />
+  );
 
 const RaceSegment: React.FC<Props> = ({ segment, meta }) => {
   if (!meta) return <AbsoluteFill style={{ background: '#111' }} />;

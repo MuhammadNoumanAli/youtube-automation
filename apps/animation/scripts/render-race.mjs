@@ -92,8 +92,17 @@ function segmentName(seg, i) {
 }
 
 function fingerprint(seg, code) {
-  const parts = [code, JSON.stringify(seg), meta.title, meta.stageCount, JSON.stringify(meta.standings), JSON.stringify(meta.sfx ?? null)];
-  if (seg.kind === 'stage') parts.push(sha(fs.readFileSync(path.join(replayDir, seg.file))));
+  const parts = [
+    code,
+    JSON.stringify(seg),
+    meta.title,
+    meta.subtitle ?? '',
+    meta.stageCount,
+    JSON.stringify(meta.standings),
+    JSON.stringify(meta.sfx ?? null),
+    JSON.stringify(meta.round ?? null),
+  ];
+  if (seg.kind === 'stage' || seg.kind === 'card') parts.push(sha(fs.readFileSync(path.join(replayDir, seg.file))));
   if (seg.kind === 'intro') parts.push(JSON.stringify(meta.competitors));
   return sha(parts.join('|'));
 }
