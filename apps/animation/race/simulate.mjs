@@ -377,9 +377,9 @@ export function simulateStage({
   };
 }
 
-/** Validate and normalise a race file. */
-export function loadRace(raceFile, overrides = {}) {
-  const race = { ...JSON.parse(fs.readFileSync(raceFile, 'utf8')), ...overrides };
+/** Validate and normalise a race object (the body of a *.race.json file). */
+export function normalizeRace(input, overrides = {}) {
+  const race = { ...input, ...overrides };
   const known = knownCharacterIds();
   const countries = race.countries === 'all' ? known : race.countries;
   if (!Array.isArray(countries) || countries.length < 2) throw new Error('race.countries must be "all" or a list of at least 2 ids');
@@ -451,6 +451,11 @@ export function loadRace(raceFile, overrides = {}) {
     flow,
     finalists: left,
   };
+}
+
+/** Validate and normalise a race file. */
+export function loadRace(raceFile, overrides = {}) {
+  return normalizeRace(JSON.parse(fs.readFileSync(raceFile, 'utf8')), overrides);
 }
 
 /** Run the whole race. onStage(data, summary) is called after each stage (so the CLI can stream files to disk). */

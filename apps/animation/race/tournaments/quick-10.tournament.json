@@ -1,0 +1,21 @@
+{
+  "id": "quick-10-tournament",
+  "title": "10 Countries Quick Tournament",
+  "seed": 2026,
+  "groups": 2,
+  "advance": 2,
+  "finalSize": 4,
+  "fps": 30,
+  "countries": [
+    "usa",
+    "uk",
+    "germany",
+    "france",
+    "italy",
+    "spain",
+    "brazil",
+    "japan",
+    "canada",
+    "mexico"
+  ]
+}
