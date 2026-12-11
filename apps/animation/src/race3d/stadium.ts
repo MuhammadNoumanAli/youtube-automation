@@ -191,6 +191,56 @@ function kerbGeometry(sampler: SpineSampler, halfW: number, from: number, to: nu
   return geo;
 }
 
+/**
+ * The lowest world height the recorded camera reaches while it is out to one side of the track.
+ *
+ * Grandstands are solid, so a bank built where the chase path swings wide slides straight across the lens. Rather
+ * than punch holes in the stands, each section simply stops growing below the camera: the bank is shorter exactly
+ * where the shot needs the room, and continuous everywhere else.
+ */
+function cameraClearance(data: Race3DData, sampler: SpineSampler, halfW: number) {
+  const sp = data.track.spine;
+  const reach = halfW + 1.2;
+  const lowest = new Map<string, number>();
+  let prev = 0;
+  const probe = new THREE.Vector3();
+  const pose = sampler(0);
+  for (let i = 0; i < data.camera.length; i += 2) {
+    const cam = data.camera[i];
+    const x = cam[0];
+    const y = cam[1];
+    const z = cam[2];
+    let best = prev;
+    let bd = Infinity;
+    for (let k = Math.max(0, prev - 14); k < Math.min(sp.s.length, prev + 15); k++) {
+      const dx = x - sp.positions[k * 3];
+      const dz = z - sp.positions[k * 3 + 2];
+      const d = dx * dx + dz * dz;
+      if (d < bd) {
+        bd = d;
+        best = k;
+      }
+    }
+    prev = best;
+    sampler(sp.s[best], pose);
+    probe.set(x - pose.p.x, 0, z - pose.p.z);
+    const lat = probe.x * pose.side.x + probe.z * pose.side.z;
+    if (Math.abs(lat) < reach) continue;
+    const key = `${best}:${Math.sign(lat)}`;
+    const seen = lowest.get(key);
+    if (seen === undefined || y < seen) lowest.set(key, y);
+  }
+  return (s: number, side: number) => {
+    let out = Infinity;
+    for (let k = 0; k < sp.s.length; k++) {
+      if (Math.abs(sp.s[k] - s) > 3.4) continue;
+      const y = lowest.get(`${k}:${side}`);
+      if (y !== undefined && y < out) out = y;
+    }
+    return out;
+  };
+}
+
 export function buildArena(data: Race3DData, flags: Map<string, HTMLCanvasElement>, seed = 20260411): Arena {
   const rand = prng(seed);
   const group = new THREE.Group();
@@ -241,22 +291,27 @@ export function buildArena(data: Race3DData, flags: Map<string, HTMLCanvasElemen
     .map((c) => new THREE.Color(c).multiplyScalar(0.5).lerp(new THREE.Color('#43566f'), 0.42));
   const standStep = 1.7;
   const standLength = 1.9; // slightly more than the step so consecutive sections fuse into one bank
+  const clearY = cameraClearance(data, sampler, halfW);
   for (let s = 7.5; s < total - 6.5; s += standStep) {
     if (curvatureAt(sampler, s) > 0.03) continue;
     for (const side of [1, -1]) {
       const yaw = yawOf(sampler(s, pose));
       const q = orient(0, yaw);
+      const limit = clearY(s, side);
       let topRow = 0;
+      let rows = 0;
       for (let k = 0; k < 4; k++) {
         const offset = side * (halfW + 2.6 + k * 0.76);
         surfaceAt(sampler, s, offset, tmp);
         const seatY = Math.max(0.6, tmp.y + 0.05 + k * 0.62); // raked: every row sits higher than the one before
+        if (seatY > limit - 0.35) break; // the chase path flies here: keep the bank below it
         tiers.push({
           position: new THREE.Vector3(tmp.x, seatY / 2, tmp.z),
           scale: new THREE.Vector3(0.76, seatY, standLength),
           quaternion: q,
         });
         topRow = Math.max(topRow, seatY);
+        rows++;
         for (let j = 0; j < 3; j++) {
           for (let r = 0; r < 2; r++) {
             if (rand() > 0.82) continue; // not every seat is taken
@@ -272,8 +327,10 @@ export function buildArena(data: Race3DData, flags: Map<string, HTMLCanvasElemen
         }
       }
       surfaceAt(sampler, s, side * (halfW + 4.9), tmp);
-      roofs.push({
-        position: new THREE.Vector3(tmp.x, topRow + 2.5, tmp.z),
+      // a cantilevered canopy sits just above the top row, and only where the chase path has room for it
+      const roofY = topRow + 1.1;
+      if (rows === 4 && roofY + 0.25 < limit - 0.9) roofs.push({
+        position: new THREE.Vector3(tmp.x, roofY, tmp.z),
         scale: new THREE.Vector3(5.4, 0.22, standLength + 1.6),
         quaternion: q,
       });
