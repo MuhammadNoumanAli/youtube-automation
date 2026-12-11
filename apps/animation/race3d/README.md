@@ -99,8 +99,10 @@ The script forces `TEMP`/`TMP` to `D:\YouTubeStudio\temp` when they live on C:, 
 yuv420p, bt709) straight from JPEG frames, and runs ffprobe afterwards (stream present, duration within 0.35 s).
 `video.json` next to the data records the file, render seconds and measured fps.
 
-**Measured on the studio PC (Intel HD 520):** 900 frames at 1280x720 in **1.5 min = 9.9 fps** with
-`--concurrency 1 --gl angle`; the 5 s smoke test ran at 4-6 fps. A full 30 s slice is one 7 MB file.
+**Measured on the studio PC (Intel HD 520), `--concurrency 1 --gl angle`:** the full look pass — post chain, stadium,
+plates and trails — renders the 1072-frame slice-8 edit in **2.8 min = 6.5 fps**, one 17 MB H.264 file. Before the look
+pass the same 900 recorded frames at a single chase camera ran at 9.9 fps, so bloom, grade, FXAA and the arena together
+cost about a third of the throughput. Budget roughly 2.5 h for a 30-minute episode at this rate.
 
 ## The broadcast edit (`src/race3d/shots.ts`)
 
