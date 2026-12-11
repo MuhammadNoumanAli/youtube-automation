@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createLook, type LookRig } from './grade';
+import { buildArena, type Arena } from './stadium';
 
 /**
  * three.js side of the 3D marble race. Pure scene code: it never touches physics or React.
@@ -34,6 +35,7 @@ export interface Race3DData {
   track: {
     totalS: number;
     finishS: number;
+    gateS?: number;
     width: number;
     wallHeight: number;
     floor: { positions: number[]; indices: number[] };
@@ -51,6 +53,7 @@ export interface Rig {
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
   look: LookRig;
+  arena: Arena;
   keyLight: THREE.DirectionalLight;
   packLight: THREE.PointLight;
   marbles: { data: MarbleFrame; mesh: THREE.Mesh }[];
@@ -72,8 +75,8 @@ function skyDome(): THREE.Mesh {
     side: THREE.BackSide,
     depthWrite: false,
     uniforms: {
-      top: { value: new THREE.Color('#0d2a5c') },
-      bottom: { value: new THREE.Color('#071022') },
+      top: { value: new THREE.Color('#1b4a8c') },
+      bottom: { value: new THREE.Color('#0e2038') },
     },
     vertexShader: 'varying float vH; void main() { vec4 wp = modelMatrix * vec4(position, 1.0); vH = normalize(wp.xyz).y; gl_Position = projectionMatrix * viewMatrix * wp; }',
     fragmentShader: 'uniform vec3 top; uniform vec3 bottom; varying float vH; void main() { float h = clamp(vH * 0.5 + 0.5, 0.0, 1.0); gl_FragColor = vec4(mix(bottom, top, pow(h, 0.8)), 1.0); }',
@@ -121,25 +124,26 @@ export function createRig(
   renderer.shadowMap.type = THREE.PCFShadowMap;
 
   const scene = new THREE.Scene();
-  scene.background = new THREE.Color('#071022');
-  scene.fog = new THREE.Fog('#071022', 38, 150);
+  scene.background = new THREE.Color('#0e2038');
+  scene.fog = new THREE.Fog('#0e2038', 45, 175);
   scene.add(skyDome());
   scene.add(stars());
 
   // ---- environment reflections (one bake, cheap per frame) for glassy walls and marbles.
-  // RoomEnvironment is a bright white studio; keep it very dim so the arena stays dark and the neon does the work.
+  // RoomEnvironment is a bright white studio: enough to give the stands and the floor a readable shape, so the arena
+  // reads as a floodlit stadium at dusk rather than a few neon lines in a void.
   const pmrem = new THREE.PMREMGenerator(renderer);
   const envScene = new RoomEnvironment();
   const env = pmrem.fromScene(envScene, 0.05);
   scene.environment = env.texture;
-  scene.environmentIntensity = 0.22;
+  scene.environmentIntensity = 0.45;
   envScene.dispose();
   pmrem.dispose();
 
   const camera = new THREE.PerspectiveCamera(50, width / height, 0.1, 400);
 
   // ---- lights: a key light that follows the action so shadows stay sharp on a 100 m track
-  const hemi = new THREE.HemisphereLight(0x5c7fc4, 0x04060b, 0.35);
+  const hemi = new THREE.HemisphereLight(0x8fb4ee, 0x24374f, 0.9);
   scene.add(hemi);
   const keyLight = new THREE.DirectionalLight(0xf2f7ff, 3.2);
   keyLight.castShadow = true;
@@ -158,25 +162,25 @@ export function createRig(
   // Keep it modest: bloom is on now, and an over-lit pack glows into pastel blobs.
   const packLight = new THREE.PointLight(0xd8ecff, 55, 18, 2);
   scene.add(packLight);
-  const fill = new THREE.DirectionalLight(0x4a86ff, 0.5);
+  const fill = new THREE.DirectionalLight(0x4a86ff, 0.85);
   fill.position.set(-20, 14, -30);
   scene.add(fill);
-  const rim = new THREE.DirectionalLight(0x2b7fff, 0.45);
+  const rim = new THREE.DirectionalLight(0x2b7fff, 0.6);
   rim.position.set(8, 4, 24);
   scene.add(rim);
 
-  // ---- arena floor far below the elevated track (dark enough that only the neon track reads)
+  // ---- arena floor far below the elevated track: dark, but lit enough that the stadium has a ground to stand on
   const ground = new THREE.Mesh(
     new THREE.CircleGeometry(220, 48),
-    new THREE.MeshStandardMaterial({ color: 0x03060c, roughness: 0.96, metalness: 0.05, envMapIntensity: 0.15 }),
+    new THREE.MeshStandardMaterial({ color: 0x0d1c30, roughness: 0.92, metalness: 0.05, envMapIntensity: 0.35 }),
   );
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   scene.add(ground);
-  const grid = new THREE.GridHelper(220, 110, 0x14355e, 0x071022);
+  const grid = new THREE.GridHelper(220, 110, 0x2a5f96, 0x12283f);
   grid.position.y = 0.02;
   (grid.material as THREE.Material).transparent = true;
-  (grid.material as THREE.Material).opacity = 0.38;
+  (grid.material as THREE.Material).opacity = 0.5;
   scene.add(grid);
 
   // ---- track floor (glossy)
@@ -292,10 +296,15 @@ export function createRig(
     return { data: marble, mesh };
   });
 
+  // ---- arena: stands, crowd, floodlights, LED boards, kerbs, gantries and flags along the spine
+  const arena = buildArena(data, flagCanvases);
+  scene.add(arena.group);
+  console.log(`[race3d] arena: ${arena.stats.meshes} meshes, ${arena.stats.instances} instances, ${arena.stats.triangles} tris`);
+
   // ---- post-processing: bloom + grade + FXAA. Built last so every material/light is already in the scene.
   const look = createLook(renderer, scene, camera, width, height);
 
-  return { renderer, scene, camera, look, keyLight, packLight, marbles, data, disposed: false };
+  return { renderer, scene, camera, look, arena, keyLight, packLight, marbles, data, disposed: false };
 }
 
 /** Aim the key light at the pack so a 100 m track still gets crisp 1024 px shadows. */
@@ -332,6 +341,7 @@ export function renderFrame(rig: Rig, frame: number) {
   rig.camera.position.set(cam[0], cam[1], cam[2]);
   rig.camera.lookAt(cam[3], cam[4], cam[5]);
   aimLight(rig);
+  rig.arena.update(f, rig.data.fps);
   rig.look.setFrame(f);
   rig.look.composer.render();
 }
@@ -347,6 +357,7 @@ export function disposeRig(rig: Rig) {
     else (mat as THREE.Material | undefined)?.dispose?.();
   });
   (rig.scene.environment as THREE.Texture | null)?.dispose();
+  rig.arena.dispose();
   rig.look.dispose();
   rig.renderer.dispose();
   rig.renderer.forceContextLoss();
