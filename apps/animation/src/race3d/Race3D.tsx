@@ -49,6 +49,98 @@ async function flagCanvas(flag: RaceFlagSpec, accent: string, uid: string): Prom
 
 type Loaded = { data: Race3DData; flags: Map<string, HTMLCanvasElement> };
 
+/** Running order at a frame, straight from the recorded arc length. */
+function standings(data: Race3DData, frame: number) {
+  const idx = Math.max(0, Math.min(frame, data.frames - 1));
+  const last = (m: Race3DData['marbles'][number]) => Math.max(0, (m.progress?.length ?? 1) - 1);
+  const s = (m: Race3DData['marbles'][number]) => m.progress?.[Math.min(idx, last(m))] ?? 0;
+  return data.marbles
+    .map((m) => ({ m, s: s(m), done: m.finishFrame !== null && idx >= m.finishFrame }))
+    .sort((a, b) => b.s - a.s || (a.m.finishFrame ?? 1e9) - (b.m.finishFrame ?? 1e9));
+}
+
+const Leaderboard: React.FC<{ data: Race3DData; opacity: number }> = ({ data, opacity }) => {
+  const frame = useCurrentFrame();
+  if (opacity <= 0.001) return null;
+  const rows = standings(data, frame).slice(0, 6);
+  const leader = rows[0]?.s ?? 0;
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        top: 44,
+        right: 40,
+        width: 316,
+        opacity,
+        padding: '14px 16px 12px',
+        borderRadius: 12,
+        background: 'linear-gradient(180deg, rgba(6,17,32,0.86), rgba(4,11,22,0.78))',
+        border: '1px solid rgba(120,215,255,0.28)',
+        boxShadow: '0 10px 34px rgba(0,0,0,0.5)',
+        fontFamily: 'system-ui, "Segoe UI", sans-serif',
+        color: '#eaf6ff',
+      }}
+    >
+      <div style={{ fontSize: 13, fontWeight: 700, letterSpacing: 4.4, color: '#8fe9ff', marginBottom: 10 }}>
+        LIVE ORDER
+      </div>
+      {rows.map((row, i) => {
+        const country = RACE_COUNTRIES[row.m.id];
+        const gap = leader - row.s;
+        return (
+          <div
+            key={row.m.id}
+            style={{ display: 'flex', alignItems: 'center', gap: 10, padding: '4px 0', position: 'relative' }}
+          >
+            <div style={{ width: 20, fontSize: 15, fontWeight: 800, color: i === 0 ? '#ffd166' : 'rgba(214,236,255,0.62)' }}>
+              {i + 1}
+            </div>
+            <div style={{ width: 30, height: 21, borderRadius: 3, overflow: 'hidden', flexShrink: 0 }}>
+              <svg viewBox="-1 -1 2 2" style={{ width: '100%', height: '100%', display: 'block' }}>
+                {country ? <RaceFlag r={1} flag={country.flag} uid={`lb-${row.m.id}`} /> : null}
+              </svg>
+            </div>
+            <div style={{ flex: 1, minWidth: 0 }}>
+              <div
+                style={{
+                  fontSize: 15,
+                  fontWeight: 700,
+                  letterSpacing: 0.6,
+                  whiteSpace: 'nowrap',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                }}
+              >
+                {(country?.name ?? row.m.id).toUpperCase()}
+              </div>
+              <div
+                style={{
+                  marginTop: 3,
+                  height: 3,
+                  borderRadius: 2,
+                  background: 'rgba(120,215,255,0.16)',
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    height: '100%',
+                    width: `${Math.min(100, (row.s / data.track.finishS) * 100).toFixed(1)}%`,
+                    background: 'linear-gradient(90deg, #6ff3ff, #2b7fff)',
+                  }}
+                />
+              </div>
+            </div>
+            <div style={{ fontSize: 13, fontWeight: 600, color: row.done ? '#7dffa8' : 'rgba(190,225,255,0.62)', width: 52, textAlign: 'right' }}>
+              {row.done ? 'DONE' : i === 0 ? 'LEAD' : `+${gap.toFixed(1)}`}
+            </div>
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
 const Scene: React.FC<{ loaded: Loaded }> = ({ loaded }) => {
   const frame = useCurrentFrame();
   const { width, height } = useVideoConfig();
@@ -97,6 +189,14 @@ const Overlay: React.FC<{ data: Race3DData }> = ({ data }) => {
   const bannerRise = interpolate(frame, [bannerAt, bannerAt + 12], [24, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
   const seconds = finishFrame / data.fps;
 
+  // the board only means something once the gate has opened, and it must clear the frame before the champion card lands
+  const boardIn = data.fps * 2 + 4;
+  const boardOut = Math.max(boardIn + 60, bannerAt - 24);
+  const boardOpacity = interpolate(frame, [boardIn, boardIn + 14, boardOut, boardOut + 14], [0, 1, 1, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+
   return (
     <AbsoluteFill style={{ pointerEvents: 'none' }}>
       <AbsoluteFill
@@ -104,6 +204,8 @@ const Overlay: React.FC<{ data: Race3DData }> = ({ data }) => {
           background: 'radial-gradient(ellipse at 50% 42%, rgba(0,0,0,0) 38%, rgba(0,0,0,0.42) 100%)',
         }}
       />
+
+      <Leaderboard data={data} opacity={boardOpacity} />
 
       <div
         style={{
