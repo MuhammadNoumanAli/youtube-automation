@@ -49,6 +49,7 @@ export const TRACK_DEFAULTS = {
   maxBank: 0.12, // ~7 degrees: a low bank keeps marbles off the top of the glass walls at speed
   gateS: 2.05,
   finishFromEnd: 3.6,
+  spineStep: 4, // keep every Nth centreline sample in the payload: enough to place arena assets
 };
 
 function catmullRom(p0, p1, p2, p3, t, tension = 0.5) {
@@ -204,12 +205,57 @@ export function buildTrack(opts = {}) {
   }
 
   // ---- neon rails along the top of both walls
+  // LineSegments stay one pixel wide in WebGL whatever the camera does, so the glow never reads. Each rail is
+  // therefore also emitted as a flat ribbon lying along the direction of travel: same vertices, but wide enough
+  // for bloom to catch and for a 720p frame to show as a light strip.
   const railPos = [];
   for (let i = 0; i < pts.length - 1; i++) {
     const base = i * 4;
     const next = (i + 1) * 4;
     railPos.push(...wallPos.slice(base * 3 + 3, base * 3 + 6), ...wallPos.slice(next * 3 + 3, next * 3 + 6));
     railPos.push(...wallPos.slice(base * 3 + 9, base * 3 + 12), ...wallPos.slice(next * 3 + 9, next * 3 + 12));
+  }
+
+  const railHalf = 0.05;
+  const railStripPos = [];
+  const railStripIdx = [];
+  const railRibbon = (topAt) => {
+    const start = railStripPos.length / 3;
+    for (let i = 0; i < pts.length; i++) {
+      const top = topAt(i);
+      const t = pts[i].t;
+      railStripPos.push(top[0] - t[0] * railHalf, top[1] + 0.007, top[2] - t[2] * railHalf);
+      railStripPos.push(top[0] + t[0] * railHalf, top[1] + 0.007, top[2] + t[2] * railHalf);
+    }
+    for (let i = 0; i < pts.length - 1; i++) {
+      const a = start + i * 2;
+      const b = start + (i + 1) * 2;
+      railStripIdx.push(a, a + 1, b + 1, a, b + 1, b);
+    }
+  };
+  // wall vertices come four per sample: left bottom, left top, right bottom, right top
+  railRibbon((i) => [wallPos[i * 12 + 3], wallPos[i * 12 + 4], wallPos[i * 12 + 5]]);
+  railRibbon((i) => [wallPos[i * 12 + 9], wallPos[i * 12 + 10], wallPos[i * 12 + 11]]);
+
+  // ---- centreline, downsampled, for anything that has to be placed along the track
+  const r4 = (n) => Math.round(n * 1e4) / 1e4;
+  const spine = { positions: [], tangents: [], sides: [], banks: [], s: [] };
+  const step = Math.max(1, Math.round(o.spineStep));
+  for (let i = 0; i < pts.length; i += step) {
+    const p = pts[i];
+    spine.positions.push(r4(p.p[0]), r4(p.p[1]), r4(p.p[2]));
+    spine.tangents.push(r4(p.t[0]), r4(p.t[1]), r4(p.t[2]));
+    spine.sides.push(r4(p.side[0]), r4(p.side[1]), r4(p.side[2]));
+    spine.banks.push(r4(p.bank));
+    spine.s.push(r4(p.s));
+  }
+  const last = pts[pts.length - 1];
+  if (spine.s[spine.s.length - 1] !== r4(last.s)) {
+    spine.positions.push(...last.p.map(r4));
+    spine.tangents.push(...last.t.map(r4));
+    spine.sides.push(...last.side.map(r4));
+    spine.banks.push(r4(last.bank));
+    spine.s.push(r4(last.s));
   }
 
   // ---- checker finish strip (12x2 cells), 9 mm above the floor to avoid z-fighting.
@@ -264,10 +310,14 @@ export function buildTrack(opts = {}) {
     samples: pts,
     totalS,
     finishS,
+    width: o.width,
+    wallHeight: o.wallHeight,
     sampleAt,
     floor: { positions: floorPos, indices: floorIdx },
     walls: { positions: wallPos, indices: wallIdx },
     rails: { positions: railPos },
+    railStrip: { positions: railStripPos, indices: railStripIdx },
+    spine,
     stripe: { positions: stripePos, indices: stripeIdx, colors: stripeColors },
     collider: { positions: collPos, indices: collIdx },
     gate: { s: o.gateS, pos: gate.p, t: gate.t, yaw: yawOf(gate.t) },
@@ -296,6 +346,35 @@ export function validateTrack(track) {
   const stripeVerts = track.stripe.positions.length / 3;
   if (track.stripe.indices.some((i) => i >= stripeVerts)) problems.push('stripe index exceeds the vertex count');
   if (track.stripe.colors.length !== track.stripe.positions.length) problems.push('stripe colours do not match its vertex count');
+  if (track.railStrip.positions.some((v) => !Number.isFinite(v))) problems.push('railStrip.positions contains a non-finite number');
+  const railVerts = track.railStrip.positions.length / 3;
+  if (track.railStrip.indices.some((i) => i >= railVerts)) problems.push('railStrip index exceeds the vertex count');
+  if (track.railStrip.indices.length / 3 !== (n - 1) * 4) {
+    problems.push(`railStrip has ${track.railStrip.indices.length / 3} triangles, expected ${(n - 1) * 4}`);
+  }
+  const sp = track.spine;
+  const m = sp.s.length;
+  if (sp.positions.length !== m * 3 || sp.tangents.length !== m * 3 || sp.sides.length !== m * 3 || sp.banks.length !== m) {
+    problems.push('spine arrays disagree on the sample count');
+  }
+  if (sp.positions.some((v) => !Number.isFinite(v))) problems.push('spine.positions contains a non-finite number');
+  for (let i = 1; i < m; i++) {
+    if (!(sp.s[i] > sp.s[i - 1])) {
+      problems.push(`spine arc length does not increase at sample ${i}`);
+      break;
+    }
+  }
+  for (let i = 0; i < m; i++) {
+    const tl = Math.hypot(sp.tangents[i * 3], sp.tangents[i * 3 + 1], sp.tangents[i * 3 + 2]);
+    const sl = Math.hypot(sp.sides[i * 3], sp.sides[i * 3 + 1], sp.sides[i * 3 + 2]);
+    if (Math.abs(tl - 1) > 0.02 || Math.abs(sl - 1) > 0.02) {
+      problems.push(`spine sample ${i} has a non-unit frame (tangent ${tl.toFixed(3)}, side ${sl.toFixed(3)})`);
+      break;
+    }
+  }
+  if (Math.abs(sp.s[m - 1] - track.totalS) > 0.5) {
+    problems.push(`spine stops at s=${sp.s[m - 1]} but the track is ${track.totalS.toFixed(2)} m long`);
+  }
   for (let i = 0; i < n; i++) {
     const L = [...floor.positions.slice(i * 6, i * 6 + 3)];
     const R = [...floor.positions.slice(i * 6 + 3, i * 6 + 6)];

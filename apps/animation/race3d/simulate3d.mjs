@@ -317,9 +317,13 @@ const payload = {
   track: {
     totalS: round(track.totalS, 3),
     finishS: round(track.finishS, 3),
+    width: track.width,
+    wallHeight: track.wallHeight,
     floor: track.floor,
     walls: track.walls,
     rails: track.rails,
+    railStrip: track.railStrip,
+    spine: track.spine,
     stripe: track.stripe,
     props: track.props,
   },
