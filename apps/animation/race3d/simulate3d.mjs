@@ -333,6 +333,9 @@ const payload = {
     id: m.id,
     finishFrame: m.finishFrame,
     frames: m.frames,
+    // arc length per frame: the overlay needs the running order, and snapping a world point back onto a curved,
+    // banked ribbon every frame is both slower and less exact than recording what the physics already knew
+    progress: m.progress.map((v) => round(v, 2)),
   })),
   winner,
   finishOrder: results.map((m) => m.id),

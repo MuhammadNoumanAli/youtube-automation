@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { createLook, type LookRig } from './grade';
 import { buildArena, type Arena } from './stadium';
+import { buildPack, type Pack } from './pack';
 
 /**
  * three.js side of the 3D marble race. Pure scene code: it never touches physics or React.
@@ -16,6 +17,7 @@ export interface MarbleFrame {
   id: string;
   finishFrame: number | null;
   frames: number[][]; // x, y, z, qx, qy, qz, qw
+  progress?: number[]; // arc length along the spine, same index as frames
 }
 
 export interface Race3DData {
@@ -54,6 +56,7 @@ export interface Rig {
   camera: THREE.PerspectiveCamera;
   look: LookRig;
   arena: Arena;
+  pack: Pack;
   keyLight: THREE.DirectionalLight;
   packLight: THREE.PointLight;
   marbles: { data: MarbleFrame; mesh: THREE.Mesh }[];
@@ -301,10 +304,14 @@ export function createRig(
   scene.add(arena.group);
   console.log(`[race3d] arena: ${arena.stats.meshes} meshes, ${arena.stats.instances} instances, ${arena.stats.triangles} tris`);
 
+  // ---- pack: streaks behind the marbles and name plates for the runners the camera can actually read
+  const pack = buildPack(data);
+  scene.add(pack.group);
+
   // ---- post-processing: bloom + grade + FXAA. Built last so every material/light is already in the scene.
   const look = createLook(renderer, scene, camera, width, height);
 
-  return { renderer, scene, camera, look, arena, keyLight, packLight, marbles, data, disposed: false };
+  return { renderer, scene, camera, look, arena, pack, keyLight, packLight, marbles, data, disposed: false };
 }
 
 /** Aim the key light at the pack so a 100 m track still gets crisp 1024 px shadows. */
@@ -342,6 +349,7 @@ export function renderFrame(rig: Rig, frame: number) {
   rig.camera.lookAt(cam[3], cam[4], cam[5]);
   aimLight(rig);
   rig.arena.update(f, rig.data.fps);
+  rig.pack.update(f, rig.camera);
   rig.look.setFrame(f);
   rig.look.composer.render();
 }
@@ -358,6 +366,7 @@ export function disposeRig(rig: Rig) {
   });
   (rig.scene.environment as THREE.Texture | null)?.dispose();
   rig.arena.dispose();
+  rig.pack.dispose();
   rig.look.dispose();
   rig.renderer.dispose();
   rig.renderer.forceContextLoss();
