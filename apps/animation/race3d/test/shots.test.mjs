@@ -52,7 +52,7 @@ const WIDTH = 2;
 const WINNER_FINISH = 700;
 
 /** A banked quarter arc with eight runners that cross in a bunch, close enough to slice-8 to exercise every branch. */
-function syntheticRace() {
+function syntheticRace({ pile = false } = {}) {
   const n = 121;
   const spine = { positions: [], tangents: [], sides: [], banks: [], s: [] };
   for (let i = 0; i < n; i++) {
@@ -81,7 +81,11 @@ function syntheticRace() {
     const progress = [];
     for (let i = 0; i < RACE_FRAMES; i++) {
       const t = i / (RACE_FRAMES - 1);
-      const s = Math.min(TOTAL_S - 0.5, t * (finishFrame / (RACE_FRAMES - 1)) * TOTAL_S);
+      // pile: every runner reaches the end wall and stops there, so the field ends up stacked on itself with no
+      // centreline left to pull back along — the way the real catch wall behaves
+      const s = pile
+        ? (TOTAL_S - 0.55) * Math.min(1, i / finishFrame)
+        : Math.min(TOTAL_S - 0.5, t * (finishFrame / (RACE_FRAMES - 1)) * TOTAL_S);
       const lat = ((m % 4) - 1.5) * 0.3;
       const p = pointAt(s, lat);
       frames.push([p[0], p[1] + 0.22, p[2], 0, 0, 0, 1]);
@@ -153,6 +157,15 @@ if (planShots) {
     assert.ok(plan.cardAt > plan.crossing, 'the champion card has to land after the live crossing');
   });
 
+  test('the edit shows the whole field come home before the card', () => {
+    // cutting away at the winner's crossing hides every runner that finishes after them
+    const last = Math.max(...data.marbles.map((m) => m.finishFrame ?? 0));
+    const shown = Math.max(...Array.from(plan.simOf.slice(0, plan.cardAt)));
+    assert.ok(shown >= last, `the last runner finishes at sim ${last} but the edit only reaches ${shown} before the card`);
+    const finish = plan.shots.find((s) => s.kind === 'finish');
+    assert.ok(finish.simTo >= last, `the finish shot stops at sim ${finish.simTo}, before the last runner at ${last}`);
+  });
+
   test('the champion card stays inside the glass', () => {
     // the wall rails are additive, so a camera outside them paints a white band straight over the hero
     const card = plan.shots.find((s) => s.kind === 'card');
@@ -183,4 +196,24 @@ if (planShots) {
       }
     }
   });
+
+  // The card pose is planned against wherever the field actually ends up, so it needs the heap fixture rather than the
+  // spread-out one: with the runners still strung along the track any camera reads as clear of them.
+  {
+    const heapData = syntheticRace({ pile: true });
+    const heap = planShots(heapData);
+    const heapCard = heap.shots.find((s) => s.kind === 'card');
+
+    test('the champion card does not land inside the pile of stopped runners', () => {
+      const field = heapData.marbles.map((m) => m.frames[heapCard.simFrom]);
+      let closest = Infinity;
+      for (let f = heapCard.from; f < heapCard.to; f++) {
+        for (const p of field) {
+          const d = Math.hypot(heap.poseOf[f * 6] - p[0], heap.poseOf[f * 6 + 1] - p[1], heap.poseOf[f * 6 + 2] - p[2]);
+          closest = Math.min(closest, d);
+        }
+      }
+      assert.ok(closest >= 0.85, `the card camera comes within ${closest.toFixed(2)} m of a stopped runner`);
+    });
+  }
 }

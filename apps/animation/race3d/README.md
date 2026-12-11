@@ -114,13 +114,24 @@ yuv420p, bt709) straight from JPEG frames, and runs ffprobe afterwards (stream p
 | `gate` | 1.5 s | held at the start line while the field is boxed, then the burst past the lens |
 | `chase` | rest of the race | the recorded chase path, unchanged, in two pieces around the rail cam |
 | `rail` | 1.3 s | low side cam on the straightest part of the track, found by scanning the leader's curvature |
-| `finish` | 1.7 s | on the ribbon at the line, gantry posts framing the shot |
+| `finish` | 3.8 s | on the ribbon at the line, held until the last runner is home, gantry posts framing the shot |
 | `replay` | 2.3 s | the crossing at 0.34x, with a SLOW MOTION badge |
 | `card` | 2.8 s | champion dolly with the lower-third, plates and streaks suppressed |
 
 Because the edit repeats and slows footage, it is **longer than the race**: slice-8 records 900 frames and edits to
-1010 (33.7 s). `calculateMetadata` reads the plan, so the composition length follows automatically, and
+1072 (35.7 s). `calculateMetadata` reads the plan, so the composition length follows automatically, and
 `render-race3d.mjs` fails if the plan ever ends up shorter than the recorded race.
+
+The `finish` shot runs to `lastFinish` (the latest `finishFrame` in the field) rather than stopping at the winner's
+crossing. Slice-8's eighth runner finishes 58 frames after the first, and an edit that cut to the card at the crossing
+never showed five marbles cross the line.
+
+The card itself still freezes at the crossing, because that is the only moment the leader is alone — 2.1 m clear of the
+nearest runner in slice-8, against half a metre once the field piles up on the catch wall. `cardFrame` searches height
+then distance for a pose that keeps the lens 0.85 m clear of every other runner while holding the champion between
+1.3 and 2.4 m away, which at a 50 degree fov is a third to a half of the frame. A fixed pose along the centreline fails
+two ways: the catch wall is at the end of the spine, so there is nothing to pull back along, and a camera below 1 m
+makes the hero overflow the frame and its white bands blow out.
 
 The geometry latitudes that constrain every camera, measured from the ribbon surface: glass walls at `+/-1.0`,
 gantry posts at `+/-1.55`, LED band at `+/-2.25`, grandstand tiers from `+/-3.22` outward. `stadium.ts` reads the

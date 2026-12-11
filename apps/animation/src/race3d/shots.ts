@@ -78,6 +78,13 @@ export function planShots(data: Race3DData): ShotPlan {
   const rawCross = winner?.finishFrame ?? Math.floor(lastSim * 0.85);
   // the crossing needs enough runway before it for the finish cam and enough race after it for the hero shot
   const crossing = clamp(Math.round(rawCross), Math.round(fps * 5), lastSim - 2);
+  // The winner crossing is not the end of the race. Slice-8's last runner finishes 58 frames (1.9 s) after the first,
+  // and an edit that cuts to the champion card at the winner's crossing never shows five marbles finish at all.
+  const lastFinish = clamp(
+    Math.max(crossing + Math.round(fps * 0.5), ...data.marbles.map((m) => m.finishFrame ?? 0)),
+    crossing,
+    lastSim,
+  );
 
   const est = Math.round(fps * 2.5);
   const gate = Math.round(fps * 1.5);
@@ -109,6 +116,11 @@ export function planShots(data: Race3DData): ShotPlan {
   }
   const railS = progress[railSim] ?? total * 0.5;
 
+  // the finish cam holds on the line until the last runner is home, then a beat more so the crossing does not cut
+  // the moment the field clears
+  const finishTo = clamp(Math.max(crossing + 5, lastFinish + Math.round(fps * 0.3)), crossing + 5, lastSim);
+  // the champion card is a hero portrait, so it freezes the field at the crossing rather than after the last runner is
+  // home: by then the whole field is stacked within half a metre of the winner and there is no shot that separates them
   const cardSim = clamp(crossing + Math.round(fps * 0.6), 0, lastSim);
   const cardPose = (() => {
     const idx = clamp(cardSim, 0, (winner?.frames.length ?? 1) - 1);
@@ -118,6 +130,37 @@ export function planShots(data: Race3DData): ShotPlan {
     // where the runner sits across the ribbon, so the card camera can keep it centred while sweeping the other way
     const lat = (p[0] - sp.p.x) * sp.side.x + (p[2] - sp.p.z) * sp.side.z;
     return { x: p[0], y: p[1], z: p[2], s, lat };
+  })();
+  // A dolly across the ribbon rather than an orbit. An orbit of even 1.5 m radius puts the camera outside the glass,
+  // and the wall's additive rail then sweeps a white band straight over the hero and fogs the marble. Staying inside
+  // halfW - 0.3 keeps the champion on clean background for the whole card.
+  const latLimit = halfW - 0.3;
+  const cardSweep = (t: number) => clamp(cardPose.lat + lerp(-0.55, 0.55, t), -latLimit, latLimit);
+  // The card camera has to thread two things at once. It cannot sit inside the runners it is filming, and the champion
+  // has to read at a sane size: the fov is 50 degrees, so under about 1.3 m the marble overflows the frame and its
+  // white bands blow out, and past 2.4 m the lower-third has no subject. The catch wall sits at the end of the
+  // centreline, so pulling further *along* is not available either — search height first, then distance.
+  const cardFrame = (() => {
+    const hero = [cardPose.x, cardPose.y, cardPose.z];
+    const others = data.marbles.slice(1).map((m) => m.frames[clamp(cardSim, 0, m.frames.length - 1)] ?? [0, 0, 0]);
+    for (const height of [0.62, 0.8, 1.0, 1.3, 1.7, 2.2, 2.8]) {
+      for (let out = 0.8; out <= 4.2; out += 0.3) {
+        const s = Math.min(cardPose.s + out, total - 0.15);
+        let near = Infinity;
+        let far = 0;
+        let clear = Infinity;
+        for (let k = 0; k <= 4; k++) {
+          const cam = surfaceAt(sampler, s, cardSweep(k / 4));
+          const y = cam.y + height;
+          const d = Math.hypot(cam.x - hero[0], y - hero[1], cam.z - hero[2]);
+          near = Math.min(near, d);
+          far = Math.max(far, d);
+          for (const p of others) clear = Math.min(clear, Math.hypot(cam.x - p[0], y - p[1], cam.z - p[2]));
+        }
+        if (clear >= 0.85 && near >= 1.3 && far <= 2.4) return { out, height };
+      }
+    }
+    return { out: 1.4, height: 1.9 };
   })();
 
   const segments: Segment[] = [
@@ -190,8 +233,8 @@ export function planShots(data: Race3DData): ShotPlan {
       // gantry posts stand at 1.55 m and the LED band at 2.25 m, so any side camera ends up inside one of them.
       kind: 'finish',
       simFrom: chaseEnd,
-      simTo: crossing + 5,
-      frames: fin + 6,
+      simTo: finishTo,
+      frames: finishTo - chaseEnd + 1,
       speed: 1,
       show: 3,
       pose: () => aim(sampler, finishS + 2.2, 0.45, 0.5, finishS - 2.6, -0.3, 0.34),
@@ -216,13 +259,8 @@ export function planShots(data: Race3DData): ShotPlan {
       speed: 0,
       show: 0,
       pose: (_sim, t) => {
-        const e = smooth(t);
-        // A dolly across the ribbon rather than an orbit. An orbit of even 1.5 m radius puts the camera outside the
-        // glass, and the wall's additive rail then sweeps a white band straight over the hero and fogs the marble.
-        // Staying inside halfW - 0.3 keeps the champion on clean background for the whole card.
-        const lat = clamp(cardPose.lat + lerp(-0.6, 0.6, e), -(halfW - 0.3), halfW - 0.3);
-        const cam = surfaceAt(sampler, cardPose.s + 1.85, lat);
-        return [cam.x, cam.y + 0.62, cam.z, cardPose.x, cardPose.y, cardPose.z];
+        const cam = surfaceAt(sampler, Math.min(cardPose.s + cardFrame.out, total - 0.15), cardSweep(smooth(t)));
+        return [cam.x, cam.y + cardFrame.height, cam.z, cardPose.x, cardPose.y, cardPose.z];
       },
     },
   ];
