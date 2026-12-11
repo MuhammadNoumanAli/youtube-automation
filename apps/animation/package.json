@@ -9,7 +9,7 @@
     "render:spike": "node scripts/render-spike.mjs",
     "race3d": "node race3d/simulate3d.mjs",
     "race3d:render": "node scripts/render-race3d.mjs",
-    "test:race3d": "node --test race3d/test/track3d.test.mjs"
+    "test:race3d": "node --test \"race3d/test/*.test.mjs\""
   },
   "dependencies": {
     "@dimforge/rapier3d-compat": "0.21.0",

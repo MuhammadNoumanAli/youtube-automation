@@ -105,19 +105,25 @@ const composition = await selectComposition({
   logLevel: 'warn',
   timeoutInMilliseconds: 120_000,
 });
-if (composition.durationInFrames !== data.frames || composition.fps !== data.fps) {
+// The composition is longer than the recorded race: calculateMetadata adds the flyover, the replay and the
+// champion card on top of it, so the only hard rules are that the frame rate matches and no racing is cut off.
+if (composition.fps !== data.fps) {
+  fail(`composition runs at ${composition.fps} fps but race3d.json is ${data.fps} fps.`);
+}
+if (composition.durationInFrames < data.frames) {
   fail(
-    `composition is ${composition.durationInFrames} frames @ ${composition.fps} fps but race3d.json has ` +
-      `${data.frames} @ ${data.fps}. Update the Composition in src/race3d/index.ts.`,
+    `composition is ${composition.durationInFrames} frames but race3d.json recorded ${data.frames}. ` +
+      'The shot plan is dropping simulation frames — check planShots().',
   );
 }
 
 const out = uniquePath(path.resolve(args.out ?? path.join(raceDir, `${data.id}-3d.mp4`)));
 fs.mkdirSync(path.dirname(out), { recursive: true });
 const partial = `${out}.partial.mp4`;
-const frames = frameRange ? frameRange[1] - frameRange[0] + 1 : data.frames;
+const frames = frameRange ? frameRange[1] - frameRange[0] + 1 : composition.durationInFrames;
 console.log(
   `[race3d-render] ${data.id}: ${frames} frame(s) at ${composition.width}x${composition.height}, ${data.fps} fps, ` +
+    `${composition.durationInFrames} in the edit over ${data.frames} recorded, ` +
     `gl=${gl}, concurrency=${concurrency}${frameRange ? `, range ${frameRange[0]}-${frameRange[1]}` : ''}`,
 );
 
@@ -184,6 +190,8 @@ const meta = {
   winner: data.winner,
   file: out,
   frames,
+  compositionFrames: composition.durationInFrames,
+  raceFrames: data.frames,
   fps: data.fps,
   width: composition.width,
   height: composition.height,
