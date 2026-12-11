@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { createLook, type LookRig } from './grade';
 
 /**
  * three.js side of the 3D marble race. Pure scene code: it never touches physics or React.
@@ -33,9 +34,13 @@ export interface Race3DData {
   track: {
     totalS: number;
     finishS: number;
+    width: number;
+    wallHeight: number;
     floor: { positions: number[]; indices: number[] };
     walls: { positions: number[]; indices: number[] };
     rails: { positions: number[] };
+    railStrip: { positions: number[]; indices: number[] };
+    spine: { positions: number[]; tangents: number[]; sides: number[]; banks: number[]; s: number[] };
     stripe: { positions: number[]; indices: number[]; colors: number[] };
     props: { pos: number[]; size: number[]; yaw: number; color: string }[];
   };
@@ -45,6 +50,7 @@ export interface Rig {
   renderer: THREE.WebGLRenderer;
   scene: THREE.Scene;
   camera: THREE.PerspectiveCamera;
+  look: LookRig;
   keyLight: THREE.DirectionalLight;
   packLight: THREE.PointLight;
   marbles: { data: MarbleFrame; mesh: THREE.Mesh }[];
@@ -107,12 +113,10 @@ export function createRig(
   height: number,
   flagCanvases: Map<string, HTMLCanvasElement>,
 ): Rig {
-  const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: false, powerPreference: 'high-performance' });
+  const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, powerPreference: 'high-performance' });
   renderer.setPixelRatio(1);
   renderer.setSize(width, height, false);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
-  renderer.toneMapping = THREE.NeutralToneMapping;
-  renderer.toneMappingExposure = 1.15;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
 
@@ -150,8 +154,9 @@ export function createRig(
   keyLight.shadow.normalBias = 0.02;
   scene.add(keyLight);
   scene.add(keyLight.target);
-  // small spotlight riding with the pack so the glass marbles always catch a specular highlight
-  const packLight = new THREE.PointLight(0xd8ecff, 90, 18, 2);
+  // small spotlight riding with the pack so the glass marbles always catch a specular highlight.
+  // Keep it modest: bloom is on now, and an over-lit pack glows into pastel blobs.
+  const packLight = new THREE.PointLight(0xd8ecff, 55, 18, 2);
   scene.add(packLight);
   const fill = new THREE.DirectionalLight(0x4a86ff, 0.5);
   fill.position.set(-20, 14, -30);
@@ -185,7 +190,7 @@ export function createRig(
       clearcoatRoughness: 0.28,
       envMapIntensity: 0.65,
       emissive: 0x0a2038,
-      emissiveIntensity: 0.55,
+      emissiveIntensity: 0.7,
     }),
   );
   floor.receiveShadow = true;
@@ -211,8 +216,24 @@ export function createRig(
   // ---- neon rails along the wall tops
   const railGeo = new THREE.BufferGeometry();
   railGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(data.track.rails.positions), 3));
-  const rails = new THREE.LineSegments(railGeo, new THREE.LineBasicMaterial({ color: 0xa8f8ff, transparent: true, opacity: 1 }));
+  const rails = new THREE.LineSegments(railGeo, new THREE.LineBasicMaterial({ color: 0xdffbff, transparent: true, opacity: 1 }));
   scene.add(rails);
+
+  // WebGL lines are one pixel wide at any distance, so the rail's glow has to be real geometry: the same wall-top
+  // path emitted as a 10 cm ribbon that bloom can catch.
+  const railStrip = new THREE.Mesh(
+    meshGeometry(data.track.railStrip.positions, data.track.railStrip.indices),
+    new THREE.MeshBasicMaterial({
+      color: 0x63dcff,
+      transparent: true,
+      opacity: 0.9,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+    }),
+  );
+  railStrip.renderOrder = 3;
+  scene.add(railStrip);
 
   // ---- checkered finish strip
   const stripeGeo = new THREE.BufferGeometry();
@@ -233,6 +254,7 @@ export function createRig(
       new THREE.MeshStandardMaterial({
         color: new THREE.Color(p.color),
         emissive: new THREE.Color(p.color).multiplyScalar(0.55),
+        emissiveIntensity: 0.9,
         roughness: 0.32,
         metalness: 0.45,
       }),
@@ -270,7 +292,10 @@ export function createRig(
     return { data: marble, mesh };
   });
 
-  return { renderer, scene, camera, keyLight, packLight, marbles, data, disposed: false };
+  // ---- post-processing: bloom + grade + FXAA. Built last so every material/light is already in the scene.
+  const look = createLook(renderer, scene, camera, width, height);
+
+  return { renderer, scene, camera, look, keyLight, packLight, marbles, data, disposed: false };
 }
 
 /** Aim the key light at the pack so a 100 m track still gets crisp 1024 px shadows. */
@@ -307,7 +332,8 @@ export function renderFrame(rig: Rig, frame: number) {
   rig.camera.position.set(cam[0], cam[1], cam[2]);
   rig.camera.lookAt(cam[3], cam[4], cam[5]);
   aimLight(rig);
-  rig.renderer.render(rig.scene, rig.camera);
+  rig.look.setFrame(f);
+  rig.look.composer.render();
 }
 
 export function disposeRig(rig: Rig) {
@@ -321,6 +347,7 @@ export function disposeRig(rig: Rig) {
     else (mat as THREE.Material | undefined)?.dispose?.();
   });
   (rig.scene.environment as THREE.Texture | null)?.dispose();
+  rig.look.dispose();
   rig.renderer.dispose();
   rig.renderer.forceContextLoss();
 }
