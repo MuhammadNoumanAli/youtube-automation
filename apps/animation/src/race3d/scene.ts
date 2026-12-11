@@ -3,6 +3,7 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { createLook, type LookRig } from './grade';
 import { buildArena, type Arena } from './stadium';
 import { buildPack, type Pack } from './pack';
+import { planShots, type ShotPlan } from './shots';
 
 /**
  * three.js side of the 3D marble race. Pure scene code: it never touches physics or React.
@@ -57,6 +58,7 @@ export interface Rig {
   look: LookRig;
   arena: Arena;
   pack: Pack;
+  plan: ShotPlan;
   keyLight: THREE.DirectionalLight;
   packLight: THREE.PointLight;
   marbles: { data: MarbleFrame; mesh: THREE.Mesh }[];
@@ -162,8 +164,10 @@ export function createRig(
   scene.add(keyLight);
   scene.add(keyLight.target);
   // small spotlight riding with the pack so the glass marbles always catch a specular highlight.
-  // Keep it modest: bloom is on now, and an over-lit pack glows into pastel blobs.
-  const packLight = new THREE.PointLight(0xd8ecff, 55, 18, 2);
+  // Keep it modest: bloom is on now, and an over-lit pack glows into pastel blobs. At 55 cd the highlight it throws on
+  // the clearcoated ribbon read as a white pool in the low finish-line shots; 30 still separates the marbles from the
+  // background without re-lighting the floor they stand on.
+  const packLight = new THREE.PointLight(0xd8ecff, 30, 18, 2);
   scene.add(packLight);
   const fill = new THREE.DirectionalLight(0x4a86ff, 0.85);
   fill.position.set(-20, 14, -30);
@@ -186,16 +190,19 @@ export function createRig(
   (grid.material as THREE.Material).opacity = 0.5;
   scene.add(grid);
 
-  // ---- track floor (glossy)
+  // ---- track floor
+  // Deliberately only semi-gloss. At metalness 0.45 / clearcoat 0.55 the ribbon mirrored the sky dome wherever the
+  // camera ran close to the surface, and the finish line, the replay and the champion card each filled their lower
+  // third with a white sheet. These values keep a wet-paint sheen under the pack without fogging a shot.
   const floor = new THREE.Mesh(
     meshGeometry(data.track.floor.positions, data.track.floor.indices),
     new THREE.MeshPhysicalMaterial({
       color: 0x0f1b30,
-      roughness: 0.32,
-      metalness: 0.45,
-      clearcoat: 0.55,
-      clearcoatRoughness: 0.28,
-      envMapIntensity: 0.65,
+      roughness: 0.5,
+      metalness: 0.16,
+      clearcoat: 0.25,
+      clearcoatRoughness: 0.4,
+      envMapIntensity: 0.35,
       emissive: 0x0a2038,
       emissiveIntensity: 0.7,
     }),
@@ -208,13 +215,16 @@ export function createRig(
     meshGeometry(data.track.walls.positions, data.track.walls.indices),
     new THREE.MeshPhysicalMaterial({
       color: 0x2fc9ff,
-      roughness: 0.05,
+      // A dielectric goes to full reflectance at grazing incidence, and a chase-length shot sees these panels almost
+      // edge-on: at roughness 0.05 each wall became a mirror of the sky and read as a white sheet across the ribbon.
+      // Spreading the lobe and cutting the env gain keeps the glass look without the fog.
+      roughness: 0.22,
       metalness: 0.0,
       transparent: true,
       opacity: 0.14,
       side: THREE.DoubleSide,
       depthWrite: false,
-      envMapIntensity: 0.85,
+      envMapIntensity: 0.45,
     }),
   );
   walls.renderOrder = 2;
@@ -243,13 +253,22 @@ export function createRig(
   scene.add(railStrip);
 
   // ---- checkered finish strip
+  // The stripe colours baked into race3d.json are near-pure white in linear space (0.92, 0.96, 1.0), which sits above
+  // the bloom threshold, so a 1 m band of it two metres from the camera blooms into a white sheet across the ribbon.
+  // The material colour acts as a gain on the vertex colours: 0.62 keeps the checker the brightest painted marking in
+  // the arena while staying under the threshold.
   const stripeGeo = new THREE.BufferGeometry();
   stripeGeo.setAttribute('position', new THREE.BufferAttribute(new Float32Array(data.track.stripe.positions), 3));
   stripeGeo.setIndex(new THREE.BufferAttribute(new Uint32Array(data.track.stripe.indices), 1));
   stripeGeo.setAttribute('color', new THREE.BufferAttribute(new Float32Array(data.track.stripe.colors), 3));
   const stripe = new THREE.Mesh(
     stripeGeo,
-    new THREE.MeshBasicMaterial({ vertexColors: true, side: THREE.DoubleSide, toneMapped: false }),
+    new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+      color: new THREE.Color().setRGB(0.62, 0.62, 0.64, THREE.LinearSRGBColorSpace),
+    }),
   );
   scene.add(stripe);
 
@@ -290,7 +309,9 @@ export function createRig(
         roughness: 0.18,
         metalness: 0.15,
         clearcoat: 1.0,
-        clearcoatRoughness: 0.16,
+        // 0.16 concentrated the glass reflection into a hot coin that bloomed into a white ball on the close card
+        // shot; 0.32 keeps the sheen but spreads it over a third of the sphere.
+        clearcoatRoughness: 0.32,
         envMapIntensity: 1.7,
       }),
     );
@@ -299,8 +320,12 @@ export function createRig(
     return { data: marble, mesh };
   });
 
+  // ---- broadcast edit: which camera sees which simulation frame. Built before the arena, because the stands have
+  // to stop growing below the lowest point any of these shots reaches.
+  const plan = planShots(data);
+
   // ---- arena: stands, crowd, floodlights, LED boards, kerbs, gantries and flags along the spine
-  const arena = buildArena(data, flagCanvases);
+  const arena = buildArena(data, flagCanvases, plan);
   scene.add(arena.group);
   console.log(`[race3d] arena: ${arena.stats.meshes} meshes, ${arena.stats.instances} instances, ${arena.stats.triangles} tris`);
 
@@ -311,7 +336,7 @@ export function createRig(
   // ---- post-processing: bloom + grade + FXAA. Built last so every material/light is already in the scene.
   const look = createLook(renderer, scene, camera, width, height);
 
-  return { renderer, scene, camera, look, arena, pack, keyLight, packLight, marbles, data, disposed: false };
+  return { renderer, scene, camera, look, arena, pack, plan, keyLight, packLight, marbles, data, disposed: false };
 }
 
 /** Aim the key light at the pack so a 100 m track still gets crisp 1024 px shadows. */
@@ -332,24 +357,33 @@ function aimLight(rig: Rig) {
   keyLight.position.set(x + 11, y + 17, z + 9);
   keyLight.target.position.set(x, y, z);
   keyLight.target.updateMatrixWorld();
-  packLight.position.set(x + 2.4, y + 4.2, z + 3.2);
+  // The accent light rides above the pack and away from whichever camera is showing. Both halves of that matter: a
+  // point light is inverse-square, so an offset that lands the lamp a metre from a runner delivers 30 cd where the
+  // grade expects 2, and a lamp placed near the lens fogs the ribbon. 4.2 m of height plus 2.5 m away from the camera
+  // keeps the nearest marble about 4.9 m from it in every shot, including the 1.9 m champion card orbit.
+  const dx = x - rig.camera.position.x;
+  const dz = z - rig.camera.position.z;
+  const len = Math.max(0.001, Math.hypot(dx, dz));
+  packLight.position.set(x + (dx / len) * 2.5, y + 4.2, z + (dz / len) * 2.5);
 }
 
 export function renderFrame(rig: Rig, frame: number) {
   if (rig.disposed) return;
-  const f = Math.max(0, Math.min(rig.data.frames - 1, frame));
+  const plan = rig.plan;
+  const f = Math.max(0, Math.min(plan.frames - 1, frame));
+  const sim = plan.simOf[f];
   for (const m of rig.marbles) {
     const arr = m.data.frames;
-    const fr = arr[Math.min(f, arr.length - 1)];
+    const fr = arr[Math.min(sim, arr.length - 1)];
     m.mesh.position.set(fr[0], fr[1], fr[2]);
     m.mesh.quaternion.set(fr[3], fr[4], fr[5], fr[6]);
   }
-  const cam = rig.data.camera[f];
-  rig.camera.position.set(cam[0], cam[1], cam[2]);
-  rig.camera.lookAt(cam[3], cam[4], cam[5]);
+  const pose = plan.poseOf;
+  rig.camera.position.set(pose[f * 6], pose[f * 6 + 1], pose[f * 6 + 2]);
+  rig.camera.lookAt(pose[f * 6 + 3], pose[f * 6 + 4], pose[f * 6 + 5]);
   aimLight(rig);
-  rig.arena.update(f, rig.data.fps);
-  rig.pack.update(f, rig.camera);
+  rig.arena.update(plan.clockOf[f], rig.data.fps);
+  rig.pack.update(sim, rig.camera, plan.packOf[f]);
   rig.look.setFrame(f);
   rig.look.composer.render();
 }

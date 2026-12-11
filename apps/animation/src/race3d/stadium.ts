@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { createSpineSampler, curvatureAt, surfaceAt, yawOf, type SpineSampler } from './spine';
 import { RACE_COUNTRIES } from '../race/countries';
 import type { Race3DData } from './scene';
+import type { ShotPlan } from './shots';
 
 /**
  * The arena around the track.
@@ -192,56 +193,51 @@ function kerbGeometry(sampler: SpineSampler, halfW: number, from: number, to: nu
 }
 
 /**
- * The lowest world height the recorded camera reaches while it is out to one side of the track.
+ * The lowest world height any shot reaches while it is out to one side of the track.
  *
- * Grandstands are solid, so a bank built where the chase path swings wide slides straight across the lens. Rather
- * than punch holes in the stands, each section simply stops growing below the camera: the bank is shorter exactly
- * where the shot needs the room, and continuous everywhere else.
+ * Grandstands are solid, so a bank built where a camera swings wide slides straight across the lens. Rather than
+ * punch holes in the stands, each section stops growing below the lowest shot that flies over it: the bank is
+ * shorter exactly where a camera needs the room and continuous everywhere else. The lateral band matters just as
+ * much — a rail cam two metres off the centreline has no business deciding how tall the stands are.
  */
-function cameraClearance(data: Race3DData, sampler: SpineSampler, halfW: number) {
-  const sp = data.track.spine;
-  const reach = halfW + 1.2;
-  const lowest = new Map<string, number>();
-  let prev = 0;
-  const probe = new THREE.Vector3();
+function cameraClearance(plan: ShotPlan, sampler: SpineSampler, total: number) {
   const pose = sampler(0);
-  for (let i = 0; i < data.camera.length; i += 2) {
-    const cam = data.camera[i];
-    const x = cam[0];
-    const y = cam[1];
-    const z = cam[2];
-    let best = prev;
+  const probe = new THREE.Vector3();
+  const samples: { s: number; lat: number; y: number }[] = [];
+  for (let f = 0; f < plan.frames; f += 2) {
+    const x = plan.poseOf[f * 6];
+    const y = plan.poseOf[f * 6 + 1];
+    const z = plan.poseOf[f * 6 + 2];
+    let bestS = 0;
     let bd = Infinity;
-    for (let k = Math.max(0, prev - 14); k < Math.min(sp.s.length, prev + 15); k++) {
-      const dx = x - sp.positions[k * 3];
-      const dz = z - sp.positions[k * 3 + 2];
+    for (let q = 0; q <= total; q += 0.5) {
+      const p = sampler(q, pose);
+      const dx = x - p.p.x;
+      const dz = z - p.p.z;
       const d = dx * dx + dz * dz;
       if (d < bd) {
         bd = d;
-        best = k;
+        bestS = q;
       }
     }
-    prev = best;
-    sampler(sp.s[best], pose);
+    sampler(bestS, pose);
     probe.set(x - pose.p.x, 0, z - pose.p.z);
-    const lat = probe.x * pose.side.x + probe.z * pose.side.z;
-    if (Math.abs(lat) < reach) continue;
-    const key = `${best}:${Math.sign(lat)}`;
-    const seen = lowest.get(key);
-    if (seen === undefined || y < seen) lowest.set(key, y);
+    samples.push({ s: bestS, lat: probe.x * pose.side.x + probe.z * pose.side.z, y });
   }
-  return (s: number, side: number) => {
+  return (s: number, side: number, latFrom: number, latTo: number) => {
     let out = Infinity;
-    for (let k = 0; k < sp.s.length; k++) {
-      if (Math.abs(sp.s[k] - s) > 3.4) continue;
-      const y = lowest.get(`${k}:${side}`);
-      if (y !== undefined && y < out) out = y;
+    for (const c of samples) {
+      if (Math.abs(c.s - s) > 3.4) continue;
+      if (Math.sign(c.lat) !== side) continue;
+      const a = Math.abs(c.lat);
+      if (a < latFrom || a > latTo) continue;
+      if (c.y < out) out = c.y;
     }
     return out;
   };
 }
 
-export function buildArena(data: Race3DData, flags: Map<string, HTMLCanvasElement>, seed = 20260411): Arena {
+export function buildArena(data: Race3DData, flags: Map<string, HTMLCanvasElement>, plan: ShotPlan, seed = 20260411): Arena {
   const rand = prng(seed);
   const group = new THREE.Group();
   const sampler = createSpineSampler(data.track.spine);
@@ -291,20 +287,21 @@ export function buildArena(data: Race3DData, flags: Map<string, HTMLCanvasElemen
     .map((c) => new THREE.Color(c).multiplyScalar(0.5).lerp(new THREE.Color('#43566f'), 0.42));
   const standStep = 1.7;
   const standLength = 1.9; // slightly more than the step so consecutive sections fuse into one bank
-  const clearY = cameraClearance(data, sampler, halfW);
+  const clearY = cameraClearance(plan, sampler, total);
+  const standDepth = 0.76; // a tier column is this wide, and a camera anywhere over it has to clear the whole row
   for (let s = 7.5; s < total - 6.5; s += standStep) {
     if (curvatureAt(sampler, s) > 0.03) continue;
     for (const side of [1, -1]) {
       const yaw = yawOf(sampler(s, pose));
       const q = orient(0, yaw);
-      const limit = clearY(s, side);
       let topRow = 0;
       let rows = 0;
       for (let k = 0; k < 4; k++) {
         const offset = side * (halfW + 2.6 + k * 0.76);
         surfaceAt(sampler, s, offset, tmp);
         const seatY = Math.max(0.6, tmp.y + 0.05 + k * 0.62); // raked: every row sits higher than the one before
-        if (seatY > limit - 0.35) break; // the chase path flies here: keep the bank below it
+        const room = clearY(s, side, Math.abs(offset) - standDepth, Math.abs(offset) + standDepth);
+        if (seatY > room - 0.35) break; // a camera flies over this row: keep the bank below it
         tiers.push({
           position: new THREE.Vector3(tmp.x, seatY / 2, tmp.z),
           scale: new THREE.Vector3(0.76, seatY, standLength),
@@ -327,9 +324,10 @@ export function buildArena(data: Race3DData, flags: Map<string, HTMLCanvasElemen
         }
       }
       surfaceAt(sampler, s, side * (halfW + 4.9), tmp);
-      // a cantilevered canopy sits just above the top row, and only where the chase path has room for it
+      // a cantilevered canopy sits just above the top row, and only where the shots overhead leave headroom
       const roofY = topRow + 1.1;
-      if (rows === 4 && roofY + 0.25 < limit - 0.9) roofs.push({
+      const roofRoom = clearY(s, side, halfW + 4.9 - 3.2, halfW + 4.9 + 3.2);
+      if (rows === 4 && roofY + 0.25 < roofRoom - 0.9) roofs.push({
         position: new THREE.Vector3(tmp.x, roofY, tmp.z),
         scale: new THREE.Vector3(5.4, 0.22, standLength + 1.6),
         quaternion: q,

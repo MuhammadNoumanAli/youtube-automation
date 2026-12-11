@@ -46,7 +46,10 @@ export interface Look {
  */
 export const LOOK: Look = {
   exposure: 1.08,
-  bloom: { strength: 0.45, radius: 0.5, threshold: 0.78 },
+  // The bloom pass reads the pre-tonemap linear buffer, where a white surface under the key light already sits near
+  // 1.0. A threshold of 0.78 therefore made the finish stripe and the champion's marble glow into white fog. 0.95 still
+  // catches the additive rail strip and the specular coin on the glass, but leaves painted white alone.
+  bloom: { strength: 0.45, radius: 0.5, threshold: 0.95 },
   tint: [0.985, 1.0, 1.055],
   lift: [0.012, 0.017, 0.03],
   contrast: 1.07,

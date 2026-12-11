@@ -1,8 +1,9 @@
 # 3D marble race
 
 A second race renderer next to the flat `src/race` one: eight flag marbles roll down a banked, glass-walled
-track floating in a dark arena, filmed by a chase camera, at 1280x720 / 30 fps. Track and marbles are real 3D;
-the camera path, marble transforms and winner banner come from one data file per race.
+track floating in a dark arena, filmed as a sequence of broadcast shots rather than one chase camera, at
+1280x720 / 30 fps. Track and marbles are real 3D; track meshes, marble transforms, the recorded chase path and
+the winner all come from one data file per race, and the shot list is derived from that file at load time.
 
 The second entry point is `src/race3d/index.tsx` (composition `Race3D`). `src/index.ts` is untouched, so the
 2D races keep rendering exactly as before.
@@ -14,17 +15,26 @@ race3d/track3d.mjs      pure geometry (centreline, floor, walls, rails, checker 
         │
 race3d/simulate3d.mjs   Rapier pre-simulation in Node -> race3d.json + printed results
         │
-race3d.json             track meshes + per-frame marble transforms + camera path (public dir)
+race3d.json             track meshes + spine + per-frame marble transforms + recorded camera path
         │
-src/race3d/Race3D.tsx   loads it, rasterises flag textures, draws three.js frames
-src/race3d/scene.ts     three.js rig: lights, materials, arena, marbles
+src/race3d/shots.ts     the edit: shot list -> per-frame sim index, ambient clock, pack flags, camera pose
+        │
+src/race3d/Race3D.tsx   loads it, rasterises flag textures, draws three.js frames + HUD
+src/race3d/scene.ts     three.js rig: lights, materials, marbles, post chain
+src/race3d/stadium.ts   instanced arena around the track (stands, crowd, LED band, gantries, floodlights)
+src/race3d/pack.ts      motion streaks and in-scene name plates for the runners near the lens
+src/race3d/grade.ts     bloom, colour grade, vignette, grain, FXAA
         │
 scripts/render-race3d.mjs  Remotion bundle + renderMedia + ffprobe check -> timestamped MP4
+scripts/stills-race3d.mjs  single frames to PNG, for checking a shot without encoding anything
 ```
 
 Physics runs **once in Node**, not in the browser. Remotion renders frames out of order across pages, and a
 render can be resumed or repeated; replaying recorded transforms keeps every frame consistent. The JSON is
 also the contract between the simulator and the renderer: change the track, re-simulate, re-render.
+
+The same rule is why `shots.ts` returns look-up tables instead of deciding per frame: a shot boundary or a
+replay speed has to be reproducible from the composition frame number alone.
 
 ## Commands
 
@@ -41,10 +51,18 @@ node scripts/render-race3d.mjs --race-dir D:\YouTubeStudio\races3d\slice-8
 node scripts/render-race3d.mjs --race-dir D:\YouTubeStudio\races3d\slice-8 --frames 0-149 --out ...\smoke.mp4
 
 # 3. tests
-node --test race3d/test/track3d.test.mjs
+npm run test:race3d
+
+# 4. look at individual shots before committing to a render (~10 s per frame)
+node scripts/stills-race3d.mjs --race-dir D:\YouTubeStudio\races3d\slice-8 \
+     --frames 40,95,300,466,846,890,940 --prefix shot --browser "C:\Program Files\Google\Chrome\Application\chrome.exe"
 ```
 
 `npm run race3d`, `npm run race3d:render` and `npm run test:race3d` wrap the same commands.
+
+Stills are the cheap verification loop: a 90-frame proof render costs about two minutes, while seven frames from
+seven different parts of the edit cost about seventy seconds. `renderStill` writes to `output` (a full file path),
+not `outputLocation` - pass the wrong key and it reports success while returning only a buffer.
 
 ## Simulator options (`race3d/simulate3d.mjs`)
 
@@ -84,19 +102,50 @@ yuv420p, bt709) straight from JPEG frames, and runs ffprobe afterwards (stream p
 **Measured on the studio PC (Intel HD 520):** 900 frames at 1280x720 in **1.5 min = 9.9 fps** with
 `--concurrency 1 --gl angle`; the 5 s smoke test ran at 4-6 fps. A full 30 s slice is one 7 MB file.
 
+## The broadcast edit (`src/race3d/shots.ts`)
+
+`planShots(data)` turns the recorded race into eight shots and returns four tables indexed by composition frame:
+`simOf` (which recorded frame the marbles show), `clockOf` (a monotonic virtual frame for flags and LED boards),
+`packOf` (bitmask: 1 = name plates, 2 = streaks) and `poseOf` (six floats: camera xyz, target xyz).
+
+| shot | length | what it does |
+| --- | --- | --- |
+| `establish` | 2.5 s | drone from 15 m above the start gantry, sweeping down to chase height |
+| `gate` | 1.5 s | held at the start line while the field is boxed, then the burst past the lens |
+| `chase` | rest of the race | the recorded chase path, unchanged, in two pieces around the rail cam |
+| `rail` | 1.3 s | low side cam on the straightest part of the track, found by scanning the leader's curvature |
+| `finish` | 1.7 s | on the ribbon at the line, gantry posts framing the shot |
+| `replay` | 2.3 s | the crossing at 0.34x, with a SLOW MOTION badge |
+| `card` | 2.8 s | champion dolly with the lower-third, plates and streaks suppressed |
+
+Because the edit repeats and slows footage, it is **longer than the race**: slice-8 records 900 frames and edits to
+1010 (33.7 s). `calculateMetadata` reads the plan, so the composition length follows automatically, and
+`render-race3d.mjs` fails if the plan ever ends up shorter than the recorded race.
+
+The geometry latitudes that constrain every camera, measured from the ribbon surface: glass walls at `+/-1.0`,
+gantry posts at `+/-1.55`, LED band at `+/-2.25`, grandstand tiers from `+/-3.22` outward. `stadium.ts` reads the
+plan and stops building stands and canopies where a shot would fly through them.
+
 ## Where to change the look
 
-All in `src/race3d/scene.ts`:
+Post chain in `src/race3d/grade.ts`, everything else in `src/race3d/scene.ts`:
 
-- **Exposure / tone mapping**: `NeutralToneMapping`, exposure `1.15`. Raise for a brighter arena.
-- **Arena**: dark ground disc + grid, fog `38-150 m`, sky-dome gradient and stars (stars ignore fog).
-- **Track**: glossy floor (`0x0f1b30`, emissive `0x0a2038`), cyan translucent glass walls (opacity `0.14`),
-  bright rails. The floor/wall/stripe geometry itself comes from the JSON, not from this file.
-- **Lights**: key light follows the pack (sharp 1024 px shadows), hemisphere + two fills + a small point light
-  riding with the marbles so the glass always catches a highlight. Dim `RoomEnvironment` supplies reflections.
-- **Marbles**: 0.22 m spheres, `MeshPhysicalMaterial` with clearcoat; the flag texture is the project's own
-  `RaceFlag` SVG rasterised 2x2 so a flag face is visible from every side.
-- **Overlay**: `src/race3d/Race3D.tsx` (title, champion banner, watermark, vignette).
+- **Exposure / tone mapping**: `NeutralToneMapping`, exposure `1.08`. Raise for a brighter arena.
+- **Bloom**: strength `0.45`, radius `0.5`, threshold `0.95`. The pass reads the pre-tonemap linear buffer, so a
+  threshold under about 0.9 makes lit white paint glow; the neon rails and the specular coin on the glass are above
+  1.0 and still bloom at 0.95.
+- **Arena**: dark ground disc + grid, fog `45-175 m`, sky-dome gradient and stars (stars ignore fog).
+- **Track**: semi-gloss floor (`0x0f1b30`, roughness `0.5`, metalness `0.16`, clearcoat `0.25`, emissive
+  `0x0a2038`), cyan translucent glass walls (opacity `0.14`, roughness `0.22`), bright rails. The floor/wall/stripe
+  geometry itself comes from the JSON, not from this file.
+- **Finish stripe**: baked near-white in the JSON, so the material carries a `0.62` linear gain on the vertex colours
+  to keep it below the bloom threshold.
+- **Lights**: key light follows the pack (sharp 1024 px shadows), hemisphere + two fills + a 30 cd point light riding
+  4.2 m above and 2.5 m behind the pack. A point light is inverse-square: parking it two metres from a runner delivers
+  fifteen times the intended level and fogs the shot. Dim `RoomEnvironment` supplies reflections.
+- **Marbles**: 0.22 m spheres, `MeshPhysicalMaterial` with clearcoat `1.0` / clearcoatRoughness `0.32`; the flag
+  texture is the project's own `RaceFlag` SVG rasterised 2x2 so a flag face is visible from every side.
+- **Overlay**: `src/race3d/Race3D.tsx` (title, live order, SLOW MOTION badge, champion card, watermark).
 
 ## Gotchas (learned the hard way)
 
@@ -110,3 +159,12 @@ All in `src/race3d/scene.ts`:
 - Keep `TEMP`, `TMP` and the Remotion cache on D:; C: is nearly full.
 - The ANGLE renderer can crash a frame and leave the retry hanging; if a full render fails that way, just run
   it again (it is a driver hiccup, not bad data).
+- A glossy ribbon is a mirror at grazing incidence. With metalness 0.45 and clearcoat 0.55 the floor reflected the
+  sky dome and filled the bottom of every close shot with white fog - it looked like bloom, like the pack light and
+  like the floodlight beams, and it was none of them. Change one thing at a time and re-shoot a still.
+- Additive geometry paints over whatever is behind it. The champion card originally orbited outside the glass, so the
+  wall's additive rail swept a white band across the marble. Keep close cameras inside `halfW`.
+- `material.toneMapped` does nothing inside an `EffectComposer`: three disables per-material tone mapping whenever it
+  is drawing to a render target, so `OutputPass` is the only tone mapper in the chain.
+- Baked vertex colours are linear, not sRGB. The checker strip's `[0.92, 0.96, 1.0]` is pure white as far as the GPU
+  is concerned, which is why it needed a gain at the material.

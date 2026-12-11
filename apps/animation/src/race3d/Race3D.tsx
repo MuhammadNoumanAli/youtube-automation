@@ -4,6 +4,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { RaceFlag, type RaceFlagSpec } from '../race/RaceFlag';
 import { RACE_COUNTRIES } from '../race/countries';
 import { createRig, disposeRig, renderFrame, type Race3DData, type Rig } from './scene';
+import { planShots, type Shot, type ShotPlan } from './shots';
 
 /**
  * Race3D — one short 3D marble race, replayed from race3d/simulate3d.mjs output.
@@ -47,7 +48,7 @@ async function flagCanvas(flag: RaceFlagSpec, accent: string, uid: string): Prom
   return canvas;
 }
 
-type Loaded = { data: Race3DData; flags: Map<string, HTMLCanvasElement> };
+type Loaded = { data: Race3DData; flags: Map<string, HTMLCanvasElement>; plan: ShotPlan };
 
 /** Running order at a frame, straight from the recorded arc length. */
 function standings(data: Race3DData, frame: number) {
@@ -59,10 +60,9 @@ function standings(data: Race3DData, frame: number) {
     .sort((a, b) => b.s - a.s || (a.m.finishFrame ?? 1e9) - (b.m.finishFrame ?? 1e9));
 }
 
-const Leaderboard: React.FC<{ data: Race3DData; opacity: number }> = ({ data, opacity }) => {
-  const frame = useCurrentFrame();
+const Leaderboard: React.FC<{ data: Race3DData; sim: number; opacity: number }> = ({ data, sim, opacity }) => {
   if (opacity <= 0.001) return null;
-  const rows = standings(data, frame).slice(0, 6);
+  const rows = standings(data, sim).slice(0, 6);
   const leader = rows[0]?.s ?? 0;
   return (
     <div
@@ -177,22 +177,38 @@ const Scene: React.FC<{ loaded: Loaded }> = ({ loaded }) => {
   );
 };
 
-const Overlay: React.FC<{ data: Race3DData }> = ({ data }) => {
+const rampIn = (frame: number, at: number, over = 10) =>
+  interpolate(frame, [at, at + over], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
+
+const rampWindow = (frame: number, from: number, to: number, edge = 12) =>
+  interpolate(frame, [from, from + edge, Math.max(from + edge, to - edge), to], [0, 1, 1, 0], {
+    extrapolateLeft: 'clamp',
+    extrapolateRight: 'clamp',
+  });
+
+const shotOf = (plan: ShotPlan, kind: Shot['kind']): Shot => plan.shots.find((s) => s.kind === kind) ?? plan.shots[0];
+
+const Overlay: React.FC<{ data: Race3DData; plan: ShotPlan }> = ({ data, plan }) => {
   const frame = useCurrentFrame();
   const winner = RACE_COUNTRIES[data.winner];
   const winnerMarble = data.marbles.find((m) => m.id === data.winner);
   const finishFrame = winnerMarble?.finishFrame ?? data.frames - 20;
-  const bannerAt = Math.min(data.frames - 60, finishFrame + 12);
-
-  const titleOpacity = interpolate(frame, [0, 12, 70, 96], [0, 1, 1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-  const bannerOpacity = interpolate(frame, [bannerAt, bannerAt + 10], [0, 1], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
-  const bannerRise = interpolate(frame, [bannerAt, bannerAt + 12], [24, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' });
   const seconds = finishFrame / data.fps;
 
-  // the board only means something once the gate has opened, and it must clear the frame before the champion card lands
-  const boardIn = data.fps * 2 + 4;
-  const boardOut = Math.max(boardIn + 60, bannerAt - 24);
-  const boardOpacity = interpolate(frame, [boardIn, boardIn + 14, boardOut, boardOut + 14], [0, 1, 1, 0], {
+  const establish = shotOf(plan, 'establish');
+  const gate = shotOf(plan, 'gate');
+  const finish = shotOf(plan, 'finish');
+  const replay = shotOf(plan, 'replay');
+
+  // every graphic is tied to a shot, not to a wall clock: the title belongs to the flyover, the board opens once
+  // the gate has dropped and closes before the finish-line cut, and the champion card lands on the hero orbit
+  const sim = plan.simOf[Math.min(frame, plan.frames - 1)];
+  const titleOpacity = rampWindow(frame, 0, establish.to - 6, 14);
+  const boardOpacity = rampWindow(frame, gate.to + 8, finish.from - 2, 14);
+  const replayOpacity = rampWindow(frame, replay.from, replay.to, 7);
+  const cardAt = plan.cardAt + 4;
+  const bannerOpacity = rampIn(frame, cardAt, 10);
+  const bannerRise = interpolate(frame, [cardAt, cardAt + 12], [24, 0], {
     extrapolateLeft: 'clamp',
     extrapolateRight: 'clamp',
   });
@@ -205,7 +221,33 @@ const Overlay: React.FC<{ data: Race3DData }> = ({ data }) => {
         }}
       />
 
-      <Leaderboard data={data} opacity={boardOpacity} />
+      <Leaderboard data={data} sim={sim} opacity={boardOpacity} />
+
+      {replayOpacity > 0.001 ? (
+        <div
+          style={{
+            position: 'absolute',
+            top: 46,
+            left: 64,
+            opacity: replayOpacity,
+            display: 'flex',
+            alignItems: 'center',
+            gap: 10,
+            padding: '7px 14px',
+            borderRadius: 6,
+            background: 'rgba(6,17,32,0.72)',
+            border: '1px solid rgba(255,209,102,0.45)',
+            fontFamily: 'system-ui, "Segoe UI", sans-serif',
+            fontSize: 15,
+            fontWeight: 800,
+            letterSpacing: 4,
+            color: '#ffd166',
+          }}
+        >
+          <span style={{ width: 8, height: 8, borderRadius: 4, background: '#ffd166', boxShadow: '0 0 12px #ffd166' }} />
+          SLOW MOTION
+        </div>
+      ) : null}
 
       <div
         style={{
@@ -302,7 +344,7 @@ export const Race3D: React.FC = () => {
         }),
       );
       if (cancelled) return;
-      setLoaded({ data, flags: new Map(entries) });
+      setLoaded({ data, flags: new Map(entries), plan: planShots(data) });
       continueRender(handle);
     })().catch((err) => cancelRender(err instanceof Error ? err : new Error(String(err))));
     return () => {
@@ -317,7 +359,7 @@ export const Race3D: React.FC = () => {
   return (
     <AbsoluteFill style={{ background: '#04060c' }}>
       <Scene loaded={loaded} />
-      <Overlay data={loaded.data} />
+      <Overlay data={loaded.data} plan={loaded.plan} />
     </AbsoluteFill>
   );
 };

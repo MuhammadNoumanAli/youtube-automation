@@ -12,13 +12,16 @@ import type { Race3DData } from './scene';
 
 const TRAIL_SAMPLES = 16;
 const TRAIL_STEP = 2; // frames between trail samples: ~1 s of streak at 30 fps
-const TRAIL_WIDTH = 0.15;
+const TRAIL_WIDTH = 0.11;
 const PLATE_LIMIT = 3;
 const PLATE_RANGE = 17; // metres: a plate for a marble this far away is unreadable at 720p anyway
+const PLATE_SHARE = 0.2; // fraction of the frame width a plate occupies, whatever the distance
+const PLATE_ASPECT = 0.258; // 320x84 canvas
 
 export interface Pack {
   group: THREE.Group;
-  update: (frame: number, camera: THREE.PerspectiveCamera) => void;
+  /** @param show bitmask from the shot plan: 1 = name plates, 2 = motion trails */
+  update: (frame: number, camera: THREE.PerspectiveCamera, show?: number) => void;
   dispose: () => void;
 }
 
@@ -136,8 +139,12 @@ export function buildPack(data: Race3DData): Pack {
     return out.set(p[0], p[1], p[2]);
   };
 
-  const update = (frame: number, camera: THREE.PerspectiveCamera) => {
+  const update = (frame: number, camera: THREE.PerspectiveCamera, show = 3) => {
+    const trails = (show & 2) !== 0;
     for (const it of items) {
+      it.plate.visible = false;
+      it.trail.visible = trails;
+      if (!trails) continue;
       const { positions, colors, accent } = it;
       for (let k = 0; k < TRAIL_SAMPLES; k++) {
         sample(it.marble, frame, k * TRAIL_STEP, a);
@@ -155,8 +162,9 @@ export function buildPack(data: Race3DData): Pack {
         positions[o + 3] = a.x + perp.x;
         positions[o + 4] = a.y + perp.y;
         positions[o + 5] = a.z + perp.z;
-        // additive blending: black is transparent, so fading to zero is all the alpha ramp needs
-        const fade = (1 - k / TRAIL_SAMPLES) ** 1.7;
+        // additive blending: black is transparent, so fading to zero is all the alpha ramp needs. Kept under
+        // unity because a camera looking back down the track stacks sixteen of these ribbons on the same pixels
+        const fade = (1 - k / TRAIL_SAMPLES) ** 1.7 * 0.7;
         colors[o] = accent.r * fade;
         colors[o + 1] = accent.g * fade;
         colors[o + 2] = accent.b * fade;
@@ -170,6 +178,7 @@ export function buildPack(data: Race3DData): Pack {
     }
 
     // plates for the runners that are near enough to read, highest arc length first
+    if ((show & 1) === 0) return;
     const cp = camera.position;
     const ranked = items.map((it) => {
       const arr = it.marble.frames;
@@ -182,14 +191,19 @@ export function buildPack(data: Race3DData): Pack {
         d: Math.hypot(p[0] - cp.x, p[1] - cp.y, p[2] - cp.z),
       };
     });
+    // a fixed world size means a plate 3 m from a rail cam swamps the frame and one 15 m away is unreadable, so
+    // the width is a share of what the frame actually covers at that distance
+    const halfHeight = Math.tan(((camera.fov * Math.PI) / 180) / 2);
     ranked
       .filter((r) => r.d < PLATE_RANGE)
       .sort((x, y) => y.s - x.s)
       .slice(0, PLATE_LIMIT)
       .forEach((r, i) => {
+        const width = Math.min(2.1, Math.max(0.8, r.d * halfHeight * 2 * camera.aspect * PLATE_SHARE));
+        r.it.plate.scale.set(width, width * PLATE_ASPECT, 1);
         // stagger by running order: a bunched pack would otherwise stack its plates into one unreadable smear,
-        // and the gap has to clear the plate height twice over because runners at different depths project apart
-        r.it.plate.position.set(r.p[0], r.p[1] + 0.5 + i * 0.6, r.p[2]);
+        // and the gap is measured in plate heights because runners at different depths project apart
+        r.it.plate.position.set(r.p[0], r.p[1] + width * 0.45 + i * width * PLATE_ASPECT * 1.65, r.p[2]);
         r.it.plate.visible = true;
       });
   };
